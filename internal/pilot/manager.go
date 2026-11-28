@@ -49,6 +49,7 @@ type Snapshot struct {
 	Strategies      []Strategy              `json:"strategies"`
 }
 type Manager struct {
+	apps routerAppCenter
 	domainJob        *DomainSearch
 	domainQueue      int
 	domainTasks      map[DomainScope]*domainTask

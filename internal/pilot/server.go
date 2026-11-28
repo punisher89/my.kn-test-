@@ -161,6 +161,21 @@ func Handler(m *Manager, token string, authOptions ...*Auth) http.Handler {
 		jsonReply(w,200,result)
 	})
 	api("GET /api/preflight", func(w http.ResponseWriter, r *http.Request) { jsonReply(w, 200, m.Preflight()) })
+	api("GET /api/router-apps", func(w http.ResponseWriter, r *http.Request) {
+		apps, err := m.listRouterApps(r.Context(), r.URL.Query().Get("refresh") == "1")
+		if err != nil { replyError(w, err); return }
+		jsonReply(w, http.StatusOK, apps)
+	})
+	api("POST /api/router-apps/install", func(w http.ResponseWriter, r *http.Request) {
+		var input struct {
+			ID string `json:"id"`
+			Version string `json:"version"`
+		}
+		if !read(w, r, &input) { return }
+		version, err := m.installRouterApp(r.Context(), input.ID, input.Version)
+		if err != nil { replyError(w, err); return }
+		jsonReply(w, http.StatusOK, map[string]string{"installed": version})
+	})
 	api("GET /api/device", func(w http.ResponseWriter, r *http.Request) { jsonReply(w, 200, m.Device()) })
 	api("GET /api/status", func(w http.ResponseWriter, r *http.Request) { jsonReply(w, 200, m.Snapshot()) })
 	api("POST /api/catalog/update", func(w http.ResponseWriter, r *http.Request) {

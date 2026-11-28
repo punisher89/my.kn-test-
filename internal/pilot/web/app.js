@@ -17,6 +17,7 @@ const labels = {
   settings: "Настройки",
   device: "Роутер",
   updates: "Обновления",
+  apps: "Приложения",
   connect: "Первый запуск",
   adaptive: "Коробки обхода",
   strategies: "Каталог методов",
@@ -33,7 +34,7 @@ let signedIn = false,
   authInfo = { configured: true },
   networkInfo;
 
-const pollingEndpoints = new Set(["telegram/tunnel", "telegram/routes", "device", "adaptive", "preflight", "updates", "updates/sources"]);
+const pollingEndpoints = new Set(["telegram/tunnel", "telegram/routes", "device", "adaptive", "preflight", "updates", "updates/sources", "router-apps"]);
 async function api(path, method = "GET", data, signal) {
   const session = panelSession;
   const deadline = !signal && method === "GET" && pollingEndpoints.has(path.split("?", 1)[0]) ? new AbortController() : null;
@@ -955,6 +956,61 @@ function bindTelegramTunnel(){
  run();
 }
 
+function routerAppsPage() {
+  return heading("Приложения", "Небольшой каталог для Keenetic с Entware.",
+    '<button type="button" id="router-apps-refresh">Проверить версии</button>') +
+    '<div id="router-apps-list" aria-live="polite">Проверяем, что установлено…</div>';
+}
+
+function bindRouterApps() {
+  const target = $("#router-apps-list");
+  const refreshButton = $("#router-apps-refresh");
+  let running = false;
+  async function load(refresh = false) {
+    refreshButton.disabled = true;
+    try {
+      const items = await api(refresh ? "router-apps?refresh=1" : "router-apps");
+      if (!target.isConnected) return;
+      target.innerHTML = items.map((app) =>
+        `<section class="panel">
+          <h2>${esc(app.title)}</h2>
+          <p>На роутере: ${esc(app.installed || "не установлено")} · Выпуск: ${esc(app.latest || "не проверен")}</p>
+          ${app.error ? `<p role="status">${esc(app.error)}</p>` : ""}
+          <div class="form-actions">
+            ${app.action ? `<button type="button" data-router-app="${esc(app.id)}">${app.action === "upgrade" ? "Обновить" : "Установить"}</button>` : ""}
+            <a href="${esc(app.source)}" target="_blank" rel="noopener noreferrer">Проект на GitHub</a>
+          </div>
+        </section>`).join("");
+      for (const button of target.querySelectorAll("[data-router-app]")) {
+        button.onclick = async () => {
+          if (running) return;
+          const app = items.find((item) => item.id === button.dataset.routerApp);
+          if (!app || !window.confirm(`Установить ${app.title} ${app.latest}? Entware может установить зависимости и запустить службу.`)) return;
+          running = true;
+          refreshButton.disabled = true;
+          for (const control of target.querySelectorAll("button")) control.disabled = true;
+          button.textContent = "Устанавливается…";
+          try {
+            const result = await api("router-apps/install", "POST", { id: app.id, version: app.latest });
+            if (target.isConnected) notify(`${app.title} ${result.installed} установлен.`);
+          } catch (err) {
+            if (target.isConnected) notify(err.message, true);
+          } finally {
+            running = false;
+            if (target.isConnected) await load();
+          }
+        };
+      }
+    } catch (err) {
+      if (target.isConnected) target.textContent = err.message;
+    } finally {
+      refreshButton.disabled = running;
+    }
+  }
+  refreshButton.onclick = () => load(true);
+  load();
+}
+
 function subscriptionsPage() {
   return heading("Подписки VPS", "Вход и управление доступом к защищённому DNS через VPS.") +
     `<form id="vps-portal-form" class="panel">
@@ -1022,6 +1078,7 @@ function renderPage() {
             ? settings()
             : page === "device" ? devicePage()
             : page === "updates" ? updatesPage()
+            : page === "apps" ? routerAppsPage()
             : page === "subscriptions" ? subscriptionsPage()
             : page === "telegram" ? telegramTunnelPage()
             : page === "strategies"
@@ -1042,6 +1099,7 @@ function renderPage() {
                     '<div class="panel"><h2>Уведомления текущего сеанса</h2><div id="notification-center"></div></div><div class="panel"><pre id="log-view" class="log-view">Загрузка…</pre></div>';
   bindActions();
   if (page === "subscriptions") bindSubscriptionsPage();
+  if (page === "apps") bindRouterApps();
   if(page==="telegram")bindTelegramTunnel();
   if(page==="overview"){loadTelemetry();loadOverviewBoxes();}
   if(page==="device"){loadDevice();bindDNSProbes();}
