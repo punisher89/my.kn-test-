@@ -1188,11 +1188,11 @@ function bindRouterApps() {
 function subscriptionsPage() {
   return heading("Подписки VPS", "Вход и управление доступом к защищённому DNS через VPS.") +
     `<form id="vps-portal-form" class="panel">
-      <label for="vps-portal-address">HTTPS-адрес панели VPS</label>
-      <input id="vps-portal-address" type="url" required placeholder="https://dns.example.com">
+      <label for="vps-portal-address">Адрес панели VPS</label>
+      <input id="vps-portal-address" type="text" required placeholder="IP VPS или HTTPS-адрес" autocomplete="off" spellcheck="false">
       <button type="submit" value="admin">Открыть админку VPS</button>
       <button type="submit" value="subscriber">Вход участника</button>
-      <p>Для входа владельца откройте админку и введите ключ администратора, созданный на VPS.</p>
+      <p>В админке доступны логин и пароль портала или ключ администратора. Без домена и TLS-сертификата откройте SSH-туннель с компьютера и введите его локальный адрес, например <code>http://127.0.0.1:8089</code>.</p>
       <button id="vps-portal-forget" type="button">Забыть адрес</button>
       <p id="vps-portal-error" role="status"></p>
     </form>`;
@@ -1207,10 +1207,12 @@ function bindSubscriptionsPage() {
   form.onsubmit = (event) => {
     event.preventDefault();
     let url;
-    try { url = new URL(address.value); } catch {}
-    if (!url || url.protocol !== "https:" || url.username || url.password ||
+    const input = address.value.trim();
+    try { url = new URL(/^[\d.]+(?::\d+)?$/.test(input) ? "https://" + input : input); } catch {}
+    const localTunnel = url?.protocol === "http:" && url.hostname === "127.0.0.1" && url.port;
+    if (!url || (url.protocol !== "https:" && !localTunnel) || url.username || url.password ||
         url.pathname !== "/" || url.search || url.hash) {
-      message.textContent = "Укажите только HTTPS-адрес VPS, без логина, пароля и пути.";
+      message.textContent = "Укажите IP VPS, HTTPS-адрес или локальный адрес SSH-туннеля. Логин, пароль и путь в адресе не нужны.";
       return;
     }
     try { localStorage.setItem(storageKey, url.origin); } catch {}

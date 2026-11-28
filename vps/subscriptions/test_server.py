@@ -8,7 +8,7 @@ from threading import Thread
 import time
 import unittest
 
-from server import Portal, SubscriptionServer, Store, digest, DNS_MEDIA
+from server import Portal, SubscriptionServer, Store, digest, password_digest, DNS_MEDIA
 
 QUERY = base64.b64decode("AAABAAABAAAAAAAAA3d3dwdleGFtcGxlA2NvbQAAAQAB")
 
@@ -93,6 +93,30 @@ class SubscriptionTest(unittest.TestCase):
         self.assertEqual(self.request("GET", "/api/admin/access")[0], 401)
         self.assertEqual(self.request("GET", "/api/admin/access", subscriber)[0], 403)
         self.assertEqual(self.request("GET", "/api/admin/access", self.password)[1]["role"], "admin")
+
+    def test_password_login_and_session_revocation(self):
+        password = "test-vps-password"
+        salt = secrets.token_bytes(16)
+        login = {"username": "owner", "password": password}
+        path = "/api/admin/session"
+        self.assertEqual(self.request("POST", path, payload=login)[0], 404)
+        self.server.admin_login = ("owner", salt, password_digest(password, salt))
+        self.server.admin_hash = None
+        self.assertEqual(self.request("POST", path, payload={**login, "password": "wrong"})[0], 401)
+        self.assertEqual(self.request("POST", path, payload={**login, "username": "other"})[0], 401)
+        status, result = self.request("POST", path, payload=login)
+        self.assertEqual(status, 200)
+        token = result["token"]
+        self.assertEqual(self.request("GET", "/api/admin/access", token)[1]["role"], "admin")
+        self.assertEqual(self.dns(token)[0], 403)
+        self.assertEqual(self.request("DELETE", path, token)[0], 204)
+        self.assertEqual(self.request("GET", "/api/admin/access", token)[0], 401)
+
+    def test_password_login_rate_limit(self):
+        self.server.admin_login = ("owner", b"", b"")
+        self.server.login_attempts.extend([time.monotonic()] * 10)
+        self.assertEqual(self.request("POST", "/api/admin/session",
+                                      payload={"username": "owner", "password": "test"})[0], 429)
 
     def test_rotation_expiry_and_invalid_query(self):
         first = self.issue("alice")

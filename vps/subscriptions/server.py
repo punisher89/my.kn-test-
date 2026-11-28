@@ -1,7 +1,9 @@
 """Keenetic Pilot DNS subscriptions. Serve directly with TLS or behind an HTTPS proxy."""
 
 import argparse
+from collections import deque
 from contextlib import closing
+from getpass import getpass
 import hashlib
 import hmac
 import json
@@ -12,7 +14,7 @@ import secrets
 import sqlite3
 import ssl
 import time
-from threading import BoundedSemaphore
+from threading import BoundedSemaphore, Lock
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.error import URLError
 from urllib.parse import urlsplit
@@ -25,6 +27,35 @@ USERNAME = re.compile(r"[a-zA-Z0-9_.-]{1,48}")
 PASSWORD = re.compile(r"[a-zA-Z0-9_-]{43}")
 
 ACCESS_KEY = re.compile(r"kp_[a-zA-Z0-9_-]{43}")
+ADMIN_SESSION = re.compile(r"session\.[a-zA-Z0-9_-]{43}")
+
+
+def password_digest(password, salt):
+    return hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, 600_000)
+
+
+def read_admin_login(path):
+    if path.stat().st_mode & 0o077:
+        raise ValueError("Файл логина администратора должен иметь права 600")
+    data = json.loads(path.read_text())
+    username = data["username"]
+    salt, verifier = bytes.fromhex(data["salt"]), bytes.fromhex(data["pbkdf2_sha256"])
+    if not USERNAME.fullmatch(username) or len(salt) != 16 or len(verifier) != 32:
+        raise ValueError("Неверный формат файла логина администратора")
+    return username, salt, verifier
+
+
+def create_admin_login(path, username):
+    if not USERNAME.fullmatch(username):
+        raise ValueError("Логин должен содержать от 1 до 48 латинских букв, цифр или символов _ . -")
+    password = getpass("Новый пароль администратора (минимум 12 символов): ")
+    if not 12 <= len(password) <= 128 or password != getpass("Повторите пароль: "):
+        raise ValueError("Пароли должны совпадать и содержать от 12 до 128 символов")
+    salt = secrets.token_bytes(16)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w") as file:
+        json.dump({"username": username, "salt": salt.hex(),
+                   "pbkdf2_sha256": password_digest(password, salt).hex()}, file)
 
 
 def digest(value):
@@ -179,7 +210,33 @@ class SubscriptionServer(ThreadingHTTPServer):
     def __init__(self, *args, **kwargs):
         self.slots = BoundedSemaphore(32)
         self.tls = None
+        self.admin_login = None
+        self.login_lock = Lock()
+        self.login_attempts = deque()
+        self.admin_sessions = {}
         super().__init__(*args, **kwargs)
+
+    def start_admin_session(self, username, password):
+        if self.admin_login is None:
+            raise RequestError(404, "Вход по логину ещё не настроен на VPS")
+        now = time.monotonic()
+        with self.login_lock:
+            while self.login_attempts and now - self.login_attempts[0] >= 60:
+                self.login_attempts.popleft()
+            if len(self.login_attempts) >= 10:
+                raise RequestError(429, "Слишком много попыток. Повторите через минуту")
+            self.login_attempts.append(now)
+        name, salt, verifier = self.admin_login
+        valid_password = hmac.compare_digest(password_digest(password, salt), verifier)
+        if not valid_password or username != name:
+            raise RequestError(401, "Неверный логин или пароль")
+        token = "session." + secrets.token_urlsafe(32)
+        with self.login_lock:
+            self.admin_sessions = {key: end for key, end in self.admin_sessions.items() if end > now}
+            if len(self.admin_sessions) >= 64:
+                del self.admin_sessions[next(iter(self.admin_sessions))]
+            self.admin_sessions[digest(token)] = now + 30 * 60
+        return token
 
     def process_request(self, request, address):
         if not self.slots.acquire(blocking=False):
@@ -227,7 +284,13 @@ class Portal(BaseHTTPRequestHandler):
         if scheme != "Bearer":
             raise RequestError(401, "Нужен ключ доступа")
         admin_key = credentials.removeprefix("admin.")
-        if PASSWORD.fullmatch(admin_key) and hmac.compare_digest(digest(admin_key), self.server.admin_hash):
+        session = False
+        if ADMIN_SESSION.fullmatch(credentials):
+            with self.server.login_lock:
+                session = self.server.admin_sessions.get(digest(credentials), 0) > time.monotonic()
+        key = (self.server.admin_hash is not None and PASSWORD.fullmatch(admin_key)
+               and hmac.compare_digest(digest(admin_key), self.server.admin_hash))
+        if session or key:
             if self.path == "/dns-query":
                 raise RequestError(403, "Для DNS нужен пользовательский ключ")
             return None
@@ -275,6 +338,13 @@ class Portal(BaseHTTPRequestHandler):
                 self.credentials(admin=True)
                 return self.respond(200, self.server.store.warnings(match[1]))
         elif self.command == "POST":
+            if self.path == "/api/admin/session":
+                data = json.loads(self.body("application/json", 4096))
+                username = data.get("username") if isinstance(data, dict) else None
+                password = data.get("password") if isinstance(data, dict) else None
+                if not isinstance(username, str) or not USERNAME.fullmatch(username) or not isinstance(password, str) or not 1 <= len(password) <= 128:
+                    raise RequestError(400, "Укажите логин и пароль")
+                return self.respond(200, {"token": self.server.start_admin_session(username, password)})
             match = re.fullmatch(r"/api/subscriptions/([0-9a-f]{32})/(block|unblock|quota|warn)", self.path)
             if match:
                 self.credentials(admin=True)
@@ -308,6 +378,12 @@ class Portal(BaseHTTPRequestHandler):
                 if not self.server.store.record_response(identifier, len(result)):
                     raise RequestError(403, "Доступ по ключу остановлен")
                 return self.respond(200, result, DNS_MEDIA)
+        elif self.command == "DELETE" and self.path == "/api/admin/session":
+            token = self.headers.get("Authorization", "").removeprefix("Bearer ")
+            if ADMIN_SESSION.fullmatch(token):
+                with self.server.login_lock:
+                    self.server.admin_sessions.pop(digest(token), None)
+            return self.respond(204, b"")
         elif self.command == "DELETE" and re.fullmatch(r"/api/subscriptions/[0-9a-f]{32}", self.path):
             self.credentials(admin=True)
             if self.server.store.revoke(self.path.rsplit("/", 1)[1]):
@@ -336,6 +412,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--generate-admin-key", "--generate-password", dest="generate_admin_key", action="store_true")
     parser.add_argument("--admin-file", type=Path)
+    parser.add_argument("--admin-login-file", type=Path)
+    parser.add_argument("--create-admin-login", metavar="USERNAME")
     parser.add_argument("--database", type=Path, default=Path("subscriptions.sqlite"))
     parser.add_argument("--name", default="Pilot DNS")
     parser.add_argument("--bind", default="127.0.0.1")
@@ -347,17 +425,37 @@ def main():
     if args.generate_admin_key:
         print(secrets.token_urlsafe(32))
         return
-    if not args.admin_file or args.admin_file.stat().st_mode & 0o077:
-        parser.error("Укажите --admin-file с правами 600")
+    if args.create_admin_login:
+        if not args.admin_login_file:
+            parser.error("Укажите --admin-login-file")
+        try:
+            create_admin_login(args.admin_login_file, args.create_admin_login)
+        except (OSError, ValueError) as exc:
+            parser.error(str(exc))
+        return
+    if not args.admin_file and not args.admin_login_file:
+        parser.error("Укажите --admin-login-file или --admin-file")
     if bool(args.cert) != bool(args.tls_key) or (not args.cert and args.bind != "127.0.0.1"):
         parser.error("Для внешнего адреса нужен TLS")
-    password = args.admin_file.read_text().strip()
-    if not PASSWORD.fullmatch(password):
-        parser.error("Создайте ключ администратора через --generate-admin-key")
+    admin_hash = None
+    if args.admin_file:
+        if args.admin_file.stat().st_mode & 0o077:
+            parser.error("Файл --admin-file должен иметь права 600")
+        password = args.admin_file.read_text().strip()
+        if not PASSWORD.fullmatch(password):
+            parser.error("Создайте ключ администратора через --generate-admin-key")
+        admin_hash = digest(password)
+    admin_login = None
+    if args.admin_login_file:
+        try:
+            admin_login = read_admin_login(args.admin_login_file)
+        except (OSError, ValueError, KeyError, TypeError):
+            parser.error("Не удалось прочитать --admin-login-file. Проверьте формат и права 600")
     os.umask(0o077)
     with SubscriptionServer((args.bind, args.port), Portal) as server:
         server.name = args.name
-        server.admin_hash = digest(password)
+        server.admin_hash = admin_hash
+        server.admin_login = admin_login
         server.store = Store(args.database)
         server.resolve = upstream_resolver(args.upstream)
         if args.cert:

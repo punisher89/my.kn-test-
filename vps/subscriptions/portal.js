@@ -4,7 +4,7 @@ const status = $("status");
 const adminEntry = location.pathname === "/admin";
 if (adminEntry) {
   $("page-title").textContent = "Админка Pilot VPS";
-  $("entry-help").textContent = "Вставьте ключ администратора из файла admin-key на VPS.";
+  $("entry-help").textContent = "Войдите с логином и паролем администратора портала или с ключом из файла admin-key.";
   $("entry-switch").textContent = "Вход участника";
   $("entry-switch").href = "/";
 }
@@ -32,6 +32,10 @@ function hideKey() {
 }
 
 function logout() {
+  if (authorization.startsWith("Bearer session.")) {
+    fetch("/api/admin/session", {method: "DELETE", headers: {Authorization: authorization},
+      credentials: "omit", redirect: "error"}).catch(() => {});
+  }
   authorization = "";
   hideKey();
   $("account").hidden = true;
@@ -40,7 +44,7 @@ function logout() {
   $("subscriptions").replaceChildren();
   $("admin-summary").replaceChildren();
   $("subscription-search").value = "";
-  $("login").hidden = false;
+  $("login-forms").hidden = false;
   status.textContent = "";
 }
 
@@ -177,18 +181,41 @@ $("refresh-subscriptions").onclick = async () => {
   catch (error) { if (authorization) status.textContent = error.message; }
 };
 
-const login = $("login");
-const loginButton = login.querySelector("button");
-if (location.protocol === "https:") loginButton.disabled = false;
-else status.textContent = "Вход доступен через HTTPS.";
+const keyLogin = $("login");
+const passwordLogin = $("password-login");
+const secureEntry = location.protocol === "https:" || location.hostname === "127.0.0.1";
+let signingIn = false;
+function showPasswordLogin(show) {
+  if (signingIn) return;
+  keyLogin.hidden = show;
+  passwordLogin.hidden = !show;
+  $("use-password").hidden = !adminEntry;
+  keyLogin.reset();
+  passwordLogin.reset();
+}
+if (adminEntry) showPasswordLogin(true);
+$("use-key").onclick = () => showPasswordLogin(false);
+$("use-password").onclick = () => showPasswordLogin(true);
+for (const form of [keyLogin, passwordLogin]) form.querySelector('[type="submit"]').disabled = !secureEntry;
+if (!secureEntry) status.textContent = "Для входа откройте HTTPS или локальный адрес SSH-туннеля.";
 
-login.onsubmit = async (event) => {
+async function signIn(event) {
   event.preventDefault();
-  if (location.protocol !== "https:" || loginButton.disabled) return;
+  const form = event.currentTarget;
+  const loginButton = form.querySelector('[type="submit"]');
+  if (!secureEntry || signingIn) return;
+  signingIn = true;
   loginButton.disabled = true;
-  authorization = "Bearer " + login.elements.key.value.trim();
-  login.reset();
   try {
+    if (form === passwordLogin) {
+      const credentials = {username: form.elements.username.value.trim(), password: form.elements.password.value};
+      form.reset();
+      const session = await request("/api/admin/session", "POST", credentials);
+      authorization = "Bearer " + session.token;
+    } else {
+      authorization = "Bearer " + form.elements.key.value.trim();
+      form.reset();
+    }
     const access = await request(adminEntry ? "/api/admin/access" : "/api/access");
     if (access.role === "admin") {
       await listSubscriptions();
@@ -200,15 +227,18 @@ login.onsubmit = async (event) => {
       $("subscriber").hidden = false;
     }
     status.textContent = "";
-    login.hidden = true;
+    $("login-forms").hidden = true;
     $("account").hidden = false;
   } catch (error) {
     authorization = "";
     status.textContent = error.message;
   } finally {
+    signingIn = false;
     loginButton.disabled = false;
   }
-};
+}
+keyLogin.onsubmit = signIn;
+passwordLogin.onsubmit = signIn;
 $("logout").onclick = logout;
 $("hide-key").onclick = hideKey;
 $("issue").onsubmit = async (event) => {

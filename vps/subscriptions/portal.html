@@ -9,10 +9,19 @@
   <h1 id="page-title">Подписки Pilot</h1>
   <p id="entry-help">Откройте доступ по выданному вам личному ключу.</p>
   <p><a id="entry-switch" href="/admin">Вход администратора</a></p>
-  <form id="login">
-    <label>Ключ доступа <input name="key" type="password" autocomplete="off" spellcheck="false" required maxlength="100"></label>
-    <button type="submit" disabled>Войти</button>
-  </form>
+  <div id="login-forms">
+    <form id="password-login" hidden>
+      <label>Логин <input name="username" autocomplete="username" required maxlength="48"></label>
+      <label>Пароль <input name="password" type="password" autocomplete="current-password" required maxlength="128"></label>
+      <button type="submit" disabled>Войти</button>
+      <button id="use-key" type="button">Войти по ключу</button>
+    </form>
+    <form id="login">
+      <label>Ключ доступа <input name="key" type="password" autocomplete="off" spellcheck="false" required maxlength="100"></label>
+      <button type="submit" disabled>Войти</button>
+      <button id="use-password" type="button" hidden>Войти по логину</button>
+    </form>
+  </div>
   <p id="status" role="status" aria-live="polite"></p>
   <section id="account" hidden>
     <button id="logout" type="button">Выйти</button>
