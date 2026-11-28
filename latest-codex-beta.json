@@ -1,14 +1,14 @@
 {
   "kind": "pilot-ssh-release",
-  "version": "0.2.0-beta.22",
+  "version": "0.2.0-beta.25",
   "source": "Codex",
   "channel": "ssh",
   "engine_version": "v1.0.7-z2k-r0",
   "engine_sha256": "bc741e78eda3aaac8733aeaa246b18ed9b2fd780e421689b4cac969a6fd9cfca",
-  "git_sha": "d59c7e2691c90d17222f0644e3705307bc6d4c87",
-  "published_at": "2026-11-27T20:24:19.633423+00:00",
-  "manifest_sha256": "1058fdb17d84aa879de5648903200d031d1ca33bbfc677c36db954f954a4ece8",
-  "installer_sha256": "4f13001e752ecd647b546b6d884acb00bda45d153ea08516ff47520afe6519b4",
+  "git_sha": "85ed8eaa6eb4dc88aa109514316d7cb1e8e2d3f4",
+  "published_at": "2026-11-28T23:18:51.004239+00:00",
+  "manifest_sha256": "655ef43508b4f892ae78183a2e7434947c949134ee6e3b6081f64a20532b6eba",
+  "installer_sha256": "e25f637d3174d8ab1439f9620f4cb1adf36bc1e2dc009d00c418e9630edbae3b",
   "installed_via": "ssh",
   "signed_panel_updater_modified": false
 }
