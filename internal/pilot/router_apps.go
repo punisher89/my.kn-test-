@@ -36,6 +36,7 @@ type routerAppView struct {
 	Title     string `json:"title"`
 	Source    string `json:"source"`
 	Installed string `json:"installed,omitempty"`
+	Detected  bool   `json:"detected,omitempty"`
 	Latest    string `json:"latest,omitempty"`
 	Action    string `json:"action,omitempty"`
 	Error     string `json:"error,omitempty"`
@@ -61,8 +62,16 @@ type routerAppCenter struct {
 
 func routerAppClient(timeout time.Duration) *http.Client {
 	return &http.Client{Timeout: timeout, CheckRedirect: func(req *http.Request, via []*http.Request) error {
-		if len(via) <= 3 && req.URL.Scheme == "https" && req.URL.User == nil &&
-			(req.URL.Host == "github.com" || req.URL.Host == "release-assets.githubusercontent.com" || req.URL.Host == "objects.githubusercontent.com") {
+		if len(via) > 3 || req.URL.Scheme != "https" || req.URL.User != nil {
+			return errors.New("недопустимый адрес загрузки")
+		}
+		if via[0].URL.Host == "bin.entware.net" {
+			if req.URL.Host == "bin.entware.net" {
+				return nil
+			}
+			return errors.New("недопустимое перенаправление Entware")
+		}
+		if req.URL.Host == "github.com" || req.URL.Host == "release-assets.githubusercontent.com" || req.URL.Host == "objects.githubusercontent.com" {
 			return nil
 		}
 		return errors.New("недопустимый адрес загрузки")
@@ -121,7 +130,7 @@ func selectRouterApp(body io.Reader, spec routerAppSpec, arch string) (routerApp
 	return routerAppAsset{}, errors.New("в выпуске нет пакета для этой архитектуры")
 }
 
-var routerAppVersion = regexp.MustCompile(`^[0-9][0-9A-Za-z.+:~-]{0,63}$`)
+var routerAppVersion = regexp.MustCompile(`^v?[0-9][0-9A-Za-z.+:~-]{0,63}$`)
 
 func installedRouterApps(output string) map[string]string {
 	installed := map[string]string{}
@@ -177,6 +186,31 @@ func (m *Manager) routerAppInventory(ctx context.Context) (string, map[string]st
 	return routerAppArch(string(arch)), installedRouterApps(string(out)), nil
 }
 
+func appCatalog() []routerAppSpec {
+	return append(append([]routerAppSpec{}, routerApps...), entwareApps...)
+}
+
+func routerAppManual(id string) bool {
+	var paths []string
+	switch id {
+	case "awg-manager":
+		paths = []string{"/opt/bin/awg-manager"}
+	case "routerforge-core":
+		paths = []string{"/opt/bin/routerforge", "/opt/sbin/routerforge"}
+	case "adguardhome-go":
+		paths = []string{"/opt/bin/AdGuardHome", "/opt/AdGuardHome/AdGuardHome"}
+	case "tailscale":
+		paths = []string{"/opt/bin/tailscale", "/opt/sbin/tailscaled"}
+	}
+	for _, path := range paths {
+		st, err := os.Stat(path)
+		if err == nil && st.Mode().IsRegular() && st.Mode().Perm()&0111 != 0 {
+			return true
+		}
+	}
+	return false
+}
+
 func (m *Manager) listRouterApps(ctx context.Context, refresh bool) ([]routerAppView, error) {
 	arch, installed, err := m.routerAppInventory(ctx)
 	if err != nil {
@@ -190,6 +224,12 @@ func (m *Manager) listRouterApps(ctx context.Context, refresh bool) ([]routerApp
 			id   string
 			meta routerAppMetadata
 		}, len(routerApps))
+		type entwareResult struct {
+			assets map[string]routerAppAsset
+			err    error
+		}
+		entware := make(chan entwareResult, 1)
+		go func() { assets, err := fetchEntwareApps(ctx, arch); entware <- entwareResult{assets, err} }()
 		for _, spec := range routerApps {
 			go func(spec routerAppSpec) {
 				asset, err := fetchRouterApp(ctx, spec, arch)
@@ -204,21 +244,36 @@ func (m *Manager) listRouterApps(ctx context.Context, refresh bool) ([]routerApp
 			item := <-items
 			cache[item.id] = item.meta
 		}
+		feed := <-entware
+		for _, spec := range entwareApps {
+			asset, ok := feed.assets[spec.id]
+			err := feed.err
+			if !ok && err == nil {
+				err = errors.New("пакет отсутствует в индексе для этой архитектуры")
+			}
+			cache[spec.id] = routerAppMetadata{asset, err}
+		}
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
 		center.cached, center.arch, center.checked = cache, arch, time.Now()
 	}
-	result := make([]routerAppView, 0, len(routerApps))
-	for _, spec := range routerApps {
-		view := routerAppView{ID: spec.id, Title: spec.title, Source: "https://github.com/" + spec.repo, Installed: installed[spec.id]}
+	specs := appCatalog()
+	result := make([]routerAppView, 0, len(specs))
+	for _, spec := range specs {
+		source := entwareFeed + entwareAppDirectory(arch) + "/"
+		if spec.repo != "" {
+			source = "https://github.com/" + spec.repo
+		}
+		view := routerAppView{ID: spec.id, Title: spec.title, Source: source, Installed: installed[spec.id]}
+		view.Detected = view.Installed == "" && routerAppManual(spec.id)
 		data := center.cached[spec.id]
 		if data.err != nil {
 			view.Error = data.err.Error()
 		} else {
 			view.Latest = data.asset.version
 			switch {
-			case view.Installed == "":
+			case view.Installed == "" && !view.Detected:
 				view.Action = "install"
 			case routerAppVersionLess(ctx, view.Installed, view.Latest):
 				view.Action = "upgrade"
@@ -271,7 +326,7 @@ func (m *Manager) installRouterApp(ctx context.Context, id, version string) (str
 		return "", ErrBusy
 	}
 	var spec routerAppSpec
-	for _, app := range routerApps {
+	for _, app := range appCatalog() {
 		if app.id == id {
 			spec = app
 			break
@@ -287,9 +342,24 @@ func (m *Manager) installRouterApp(ctx context.Context, id, version string) (str
 	if current := installed[id]; current != "" && !routerAppVersionLess(ctx, current, version) {
 		return "", errors.New("эта или более новая версия уже установлена")
 	}
-	asset, err := fetchRouterApp(ctx, spec, arch)
-	if err != nil {
-		return "", err
+	if installed[id] == "" && routerAppManual(id) {
+		return "", errors.New("найдена установка вне opkg; автоматическая замена недоступна")
+	}
+	var asset routerAppAsset
+	if spec.repo == "" {
+		feed, err := fetchEntwareApps(ctx, arch)
+		if err != nil {
+			return "", err
+		}
+		asset = feed[id]
+		if asset.version == "" {
+			return "", errors.New("пакет для этой архитектуры недоступен")
+		}
+	} else {
+		asset, err = fetchRouterApp(ctx, spec, arch)
+		if err != nil {
+			return "", err
+		}
 	}
 	if asset.version != version {
 		return "", errors.New("выпуск изменился. Обновите список приложений")

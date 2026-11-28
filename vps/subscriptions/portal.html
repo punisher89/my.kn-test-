@@ -6,7 +6,9 @@
 <link rel="stylesheet" href="/portal.css">
 <script src="/portal.js" defer></script>
 <main>
-  <h1>Подписки Pilot</h1>
+  <h1 id="page-title">Подписки Pilot</h1>
+  <p id="entry-help">Откройте доступ по выданному вам личному ключу.</p>
+  <p><a id="entry-switch" href="/admin">Вход администратора</a></p>
   <form id="login">
     <label>Ключ доступа <input name="key" type="password" autocomplete="off" spellcheck="false" required maxlength="100"></label>
     <button type="submit" disabled>Войти</button>
@@ -16,6 +18,7 @@
     <button id="logout" type="button">Выйти</button>
     <section id="admin" hidden>
       <h2 id="server"></h2>
+      <dl id="admin-summary" class="admin-summary" aria-live="polite"></dl>
       <form id="issue">
         <label>Название ключа <input name="label" required maxlength="48"></label>
         <label>Дней доступа <input name="days" type="number" value="30" min="1" max="365" required></label>
@@ -27,6 +30,7 @@
         <input id="issued-key" readonly aria-label="Новый ключ подписки" autocomplete="off" spellcheck="false">
         <button id="hide-key" type="button">Скрыть ключ</button>
       </p>
+      <label>Поиск по названию ключа <input id="subscription-search" type="search" autocomplete="off"></label>
       <button id="refresh-subscriptions" type="button">Обновить статистику</button>
       <ul id="subscriptions"></ul>
     </section>

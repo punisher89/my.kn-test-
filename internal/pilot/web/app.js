@@ -978,7 +978,67 @@ function dnsRelayPage() {
       </div>
       <p id="dns-relay-result" aria-live="polite"></p>
       <p id="dns-relay-upstream"></p>
-    </form>`;
+    </form>` + externalDoqdPanel();
+}
+
+function externalDoqdPanel() {
+  return `<section class="panel">
+    <h2>Внешний keenetic-doq</h2>
+    <p id="external-doqd-status" aria-live="polite">Проверяем наличие doqd…</p>
+    <div id="external-doqd-actions" class="form-actions" hidden>
+      <label>Апстрим QUIC <input id="external-doqd-upstream" placeholder="quic://dns.example.com"></label>
+      <label><input id="external-doqd-fallback" type="checkbox"> Добавить как резерв</label>
+      <button type="button" data-doqd-action="test">Проверить адрес</button>
+      <button type="button" data-doqd-action="add">Добавить апстрим</button>
+      <button type="button" data-doqd-action="remove">Удалить апстрим</button>
+      <button type="button" data-doqd-action="status">Статус</button>
+      <button type="button" data-doqd-action="upstreams">Проверить апстримы</button>
+      <button type="button" data-doqd-action="hosts-status">Статус hosts</button>
+      <button type="button" data-doqd-action="hosts-check">Проверить hosts</button>
+      <button type="button" data-doqd-action="hosts-reload">Перечитать hosts</button>
+    </div>
+    <pre id="external-doqd-output" class="log-view" aria-live="polite" hidden></pre>
+  </section>`;
+}
+
+async function bindExternalDoqd() {
+  const status = $("#external-doqd-status");
+  const actions = $("#external-doqd-actions");
+  const output = $("#external-doqd-output");
+  try {
+    const state = await api("doq/external");
+    if (!status.isConnected) return;
+    status.textContent = state.installed
+      ? "Найден doqd в Entware. Команды ниже обращаются к нему."
+      : "doqd в Entware не найден. Можно использовать встроенную пересылку Pilot.";
+    actions.hidden = !state.installed;
+  } catch (error) {
+    if (status.isConnected) status.textContent = error.message;
+  }
+  actions.onclick = async (event) => {
+    const action = event.target.dataset.doqdAction;
+    if (!action) return;
+    const takesUpstream = ["add", "remove", "test"].includes(action);
+    const upstream = takesUpstream ? $("#external-doqd-upstream").value.trim() : "";
+    if (takesUpstream && !upstream) { status.textContent = "Введите адрес QUIC-апстрима."; return; }
+    if (["add", "remove"].includes(action) &&
+        !window.confirm("Изменить список апстримов внешнего doqd? Его служба может перезапуститься.")) return;
+    if (action === "hosts-reload" && !window.confirm("Перечитать правила hosts внешнего doqd?")) return;
+    const buttons = actions.querySelectorAll("button");
+    for (const button of buttons) button.disabled = true;
+    output.hidden = false;
+    output.textContent = "Выполняется проверка doqd…";
+    try {
+      const reply = await api("doq/external", "POST", {
+        action, upstream, fallback: action === "add" && $("#external-doqd-fallback").checked,
+      });
+      output.textContent = [reply.error, reply.output].filter(Boolean).join("\n") || "Готово";
+    } catch (error) {
+      output.textContent = error.message;
+    } finally {
+      for (const button of buttons) button.disabled = false;
+    }
+  };
 }
 
 function paintDNSRelayState(form, view, populate = false) {
@@ -1055,13 +1115,30 @@ async function bindDNSRelay() {
 function routerAppsPage() {
   return heading("Приложения", "Небольшой каталог для Keenetic с Entware.",
     '<button type="button" id="router-apps-refresh">Проверить версии</button>') +
-    '<div id="router-apps-list" aria-live="polite">Проверяем, что установлено…</div>';
+    `<details class="panel" id="router-apps-inventory">
+      <summary>Установлено на роутере</summary>
+      <div id="router-apps-installed" aria-live="polite">Читаем список Entware…</div>
+    </details><div id="router-apps-list" aria-live="polite">Проверяем доступные версии…</div>`;
 }
 
 function bindRouterApps() {
   const target = $("#router-apps-list");
   const refreshButton = $("#router-apps-refresh");
+  const inventory = $("#router-apps-installed");
   let running = false;
+  async function loadInventory() {
+    try {
+      const result = await api("router-apps/installed");
+      if (!inventory.isConnected) return;
+      const items = Object.entries(result.packages || {}).sort(([a], [b]) => a.localeCompare(b));
+      const rows = items.map(([name, version]) => `<li>${esc(name)} · ${esc(version)}</li>`).join("");
+      inventory.innerHTML = `<p>Пакетов Entware: ${items.length}.</p>
+        ${result.doqd ? "<p>Обнаружен внешний keenetic-doq.</p>" : ""}
+        <ul>${rows}</ul>`;
+    } catch (error) {
+      if (inventory.isConnected) inventory.textContent = error.message;
+    }
+  }
   async function load(refresh = false) {
     refreshButton.disabled = true;
     try {
@@ -1070,11 +1147,11 @@ function bindRouterApps() {
       target.innerHTML = items.map((app) =>
         `<section class="panel">
           <h2>${esc(app.title)}</h2>
-          <p>На роутере: ${esc(app.installed || "не установлено")} · Выпуск: ${esc(app.latest || "не проверен")}</p>
+          <p>На роутере: ${esc(app.installed || (app.detected ? "обнаружено вне Entware" : "не установлено"))} · Выпуск: ${esc(app.latest || "не проверен")}</p>
           ${app.error ? `<p role="status">${esc(app.error)}</p>` : ""}
           <div class="form-actions">
             ${app.action ? `<button type="button" data-router-app="${esc(app.id)}">${app.action === "upgrade" ? "Обновить" : "Установить"}</button>` : ""}
-            <a href="${esc(app.source)}" target="_blank" rel="noopener noreferrer">Проект на GitHub</a>
+            <a href="${esc(app.source)}" target="_blank" rel="noopener noreferrer">${app.source.startsWith("https://bin.entware.net/") ? "Репозиторий Entware" : "Проект на GitHub"}</a>
           </div>
         </section>`).join("");
       for (const button of target.querySelectorAll("[data-router-app]")) {
@@ -1093,7 +1170,7 @@ function bindRouterApps() {
             if (target.isConnected) notify(err.message, true);
           } finally {
             running = false;
-            if (target.isConnected) await load();
+            if (target.isConnected) await Promise.all([load(), loadInventory()]);
           }
         };
       }
@@ -1103,7 +1180,8 @@ function bindRouterApps() {
       refreshButton.disabled = running;
     }
   }
-  refreshButton.onclick = () => load(true);
+  refreshButton.onclick = () => Promise.all([load(true), loadInventory()]);
+  loadInventory();
   load();
 }
 
@@ -1112,7 +1190,9 @@ function subscriptionsPage() {
     `<form id="vps-portal-form" class="panel">
       <label for="vps-portal-address">HTTPS-адрес панели VPS</label>
       <input id="vps-portal-address" type="url" required placeholder="https://dns.example.com">
-      <button type="submit">Открыть панель VPS</button>
+      <button type="submit" value="admin">Открыть админку VPS</button>
+      <button type="submit" value="subscriber">Вход участника</button>
+      <p>Для входа владельца откройте админку и введите ключ администратора, созданный на VPS.</p>
       <button id="vps-portal-forget" type="button">Забыть адрес</button>
       <p id="vps-portal-error" role="status"></p>
     </form>`;
@@ -1134,7 +1214,7 @@ function bindSubscriptionsPage() {
       return;
     }
     try { localStorage.setItem(storageKey, url.origin); } catch {}
-    window.open(url.origin, "_blank", "noopener,noreferrer");
+    window.open(url.origin + (event.submitter?.value === "subscriber" ? "/" : "/admin"), "_blank", "noopener,noreferrer");
   };
   $("#vps-portal-forget").onclick = () => {
     try { localStorage.removeItem(storageKey); } catch {}
@@ -1197,7 +1277,7 @@ function renderPage() {
   bindActions();
   if (page === "subscriptions") bindSubscriptionsPage();
   if (page === "apps") bindRouterApps();
-  if (page === "doq") bindDNSRelay();
+  if (page === "doq") { bindDNSRelay(); bindExternalDoqd(); }
   if(page==="telegram")bindTelegramTunnel();
   if(page==="overview"){loadTelemetry();loadOverviewBoxes();}
   if(page==="device"){loadDevice();bindDNSProbes();}

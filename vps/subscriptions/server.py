@@ -254,15 +254,16 @@ class Portal(BaseHTTPRequestHandler):
 
     def dispatch(self):
         if self.command == "GET":
-            if self.path in {"/", "/portal.js", "/portal.css"}:
+            if self.path in {"/", "/admin", "/portal.js", "/portal.css"}:
                 file, media = {
                     "/": ("portal.html", "text/html; charset=utf-8"),
+                    "/admin": ("portal.html", "text/html; charset=utf-8"),
                     "/portal.js": ("portal.js", "text/javascript; charset=utf-8"),
                     "/portal.css": ("portal.css", "text/css; charset=utf-8"),
                 }[self.path]
                 return self.respond(200, (ROOT / file).read_bytes(), media)
-            if self.path == "/api/access":
-                subscriber = self.credentials()
+            if self.path in {"/api/access", "/api/admin/access"}:
+                subscriber = self.credentials(admin=self.path == "/api/admin/access")
                 if subscriber is None:
                     return self.respond(200, {"role": "admin", "server": self.server.name})
                 return self.respond(200, {"role": "subscriber", "expires": subscriber["expires"], "service": "DoH"})

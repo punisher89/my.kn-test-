@@ -1,6 +1,13 @@
 "use strict";
 const $ = (id) => document.getElementById(id);
 const status = $("status");
+const adminEntry = location.pathname === "/admin";
+if (adminEntry) {
+  $("page-title").textContent = "Админка Pilot VPS";
+  $("entry-help").textContent = "Вставьте ключ администратора из файла admin-key на VPS.";
+  $("entry-switch").textContent = "Вход участника";
+  $("entry-switch").href = "/";
+}
 let authorization = "";
 
 async function request(path, method = "GET", data) {
@@ -31,6 +38,8 @@ function logout() {
   $("admin").hidden = true;
   $("subscriber").hidden = true;
   $("subscriptions").replaceChildren();
+  $("admin-summary").replaceChildren();
+  $("subscription-search").value = "";
   $("login").hidden = false;
   status.textContent = "";
 }
@@ -58,12 +67,41 @@ function actionButton(label, run) {
 
 let subscriptions = [];
 
+function filterSubscriptions() {
+  const filter = $("subscription-search").value.trim().toLocaleLowerCase();
+  for (const item of $("subscriptions").children) {
+    item.hidden = !item.dataset.name.includes(filter);
+  }
+}
+$("subscription-search").oninput = filterSubscriptions;
+
+function renderSummary(entries, now) {
+  const summary = $("admin-summary");
+  const format = new Intl.NumberFormat("ru-RU");
+  summary.replaceChildren();
+  for (const [label, value] of [
+    ["Ключи", entries.length],
+    ["Действующие", entries.filter((entry) => !entry.revoked && !entry.blocked && entry.expires > now).length],
+    ["DNS-запросы сегодня", entries.reduce((sum, entry) => sum + entry.usage_today, 0)],
+  ]) {
+    const box = document.createElement("div");
+    const key = document.createElement("dt");
+    const total = document.createElement("dd");
+    key.textContent = label;
+    total.textContent = format.format(value);
+    box.append(key, total);
+    summary.append(box);
+  }
+}
+
 async function listSubscriptions() {
   subscriptions = await request("/api/subscriptions");
   const counts = new Intl.NumberFormat("ru-RU");
   const now = Date.now() / 1000;
+  renderSummary(subscriptions, now);
   const items = subscriptions.map((entry) => {
     const item = document.createElement("li");
+    item.dataset.name = entry.label.toLocaleLowerCase();
     const title = document.createElement("h3");
     const summary = document.createElement("p");
     const usage = document.createElement("p");
@@ -131,6 +169,7 @@ async function listSubscriptions() {
     return item;
   });
   $("subscriptions").replaceChildren(...items);
+  filterSubscriptions();
 }
 
 $("refresh-subscriptions").onclick = async () => {
@@ -150,7 +189,7 @@ login.onsubmit = async (event) => {
   authorization = "Bearer " + login.elements.key.value.trim();
   login.reset();
   try {
-    const access = await request("/api/access");
+    const access = await request(adminEntry ? "/api/admin/access" : "/api/access");
     if (access.role === "admin") {
       await listSubscriptions();
       $("server").textContent = access.server + " · на связи";

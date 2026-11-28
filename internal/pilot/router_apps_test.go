@@ -49,3 +49,20 @@ func TestRouterAppPackageMetadataAndDigest(t *testing.T) {
 		t.Fatal("accepted payload with mismatched SHA-256")
 	}
 }
+
+func TestEntwareCatalogSelectsCuratedCompatiblePackages(t *testing.T) {
+	const base = "https://bin.entware.net/aarch64-k3.10/"
+	const arch = "aarch64-3.10"
+	index := func(id, version, file, packageArch string) string {
+		return fmt.Sprintf("Package: %s\nVersion: %s\nFilename: %s\nArchitecture: %s\nSize: 123\nSHA256sum: %064x\n\n", id, version, file, packageArch, 1)
+	}
+	file := "adguardhome-go_v0.107.79-1_aarch64-3.10.ipk"
+	data := index("adguardhome-go", "v0.107.79-1", file, arch) +
+		index("tailscale", "1.1-1", "../tailscale_1.1-1_aarch64-3.10.ipk", arch) +
+		index("iperf3", "3.1-1", "iperf3_3.1-1_mips-3.4.ipk", "mips-3.4") +
+		index("other", "1.0-1", "other_1.0-1_aarch64-3.10.ipk", arch)
+	items, err := parseEntwareApps(strings.NewReader(data), arch, base)
+	if err != nil || len(items) != 1 || items["adguardhome-go"].target != base+file {
+		t.Fatalf("unexpected packages: %v, %v", items, err)
+	}
+}

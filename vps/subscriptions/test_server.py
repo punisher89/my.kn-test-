@@ -84,6 +84,16 @@ class SubscriptionTest(unittest.TestCase):
         self.assertEqual(self.dns(bob)[0], 200)
         self.assertEqual(self.forwarded, [QUERY, QUERY])
 
+    def test_admin_entry_requires_admin_key(self):
+        subscriber = self.issue("guest")
+        status, html = self.request("GET", "/admin")
+        self.assertEqual(status, 200)
+        self.assertIn(b'/api/admin/access', self.request("GET", "/portal.js")[1])
+        self.assertIn(b'href="/admin"', html)
+        self.assertEqual(self.request("GET", "/api/admin/access")[0], 401)
+        self.assertEqual(self.request("GET", "/api/admin/access", subscriber)[0], 403)
+        self.assertEqual(self.request("GET", "/api/admin/access", self.password)[1]["role"], "admin")
+
     def test_rotation_expiry_and_invalid_query(self):
         first = self.issue("alice")
         second = self.issue("alice")

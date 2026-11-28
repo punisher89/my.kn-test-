@@ -16,3 +16,8 @@ li button { margin-inline-start: .5rem; }
 #subscriptions h3, #subscriptions p { margin: 0 0 .6rem; }
 .key-actions { display: flex; flex-wrap: wrap; gap: .5rem; }
 .key-actions button { margin: 0; }
+
+.admin-summary { display: flex; flex-wrap: wrap; gap: .75rem; }
+.admin-summary > div { padding: .65rem 1rem; border: 1px solid #628573; border-radius: .45rem; }
+.admin-summary dd { margin: 0; font-size: 1.4em; }
+#entry-switch { color: #a8dcba; }

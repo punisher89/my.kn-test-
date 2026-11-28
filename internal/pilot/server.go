@@ -161,6 +161,20 @@ func Handler(m *Manager, token string, authOptions ...*Auth) http.Handler {
 		jsonReply(w,200,result)
 	})
 	api("GET /api/preflight", func(w http.ResponseWriter, r *http.Request) { jsonReply(w, 200, m.Preflight()) })
+	api("GET /api/doq/external", func(w http.ResponseWriter, r *http.Request) {
+		jsonReply(w, http.StatusOK, map[string]bool{"installed":m.backend.Kind()=="router" && outsideDoqdInstalled()})
+	})
+	api("POST /api/doq/external", func(w http.ResponseWriter, r *http.Request) {
+		if m.backend.Kind()!="router" { replyError(w, errors.New("внешний doqd доступен на Keenetic с Entware")); return }
+		var input doqdRequest
+		if !read(w,r,&input) { return }
+		if !m.externalDoqd.TryLock() { replyError(w, ErrBusy); return }
+		defer m.externalDoqd.Unlock()
+		output, err := runEntwareDoqd(r.Context(),input)
+		result := map[string]string{"output": output}
+		if err != nil { result["error"] = err.Error() }
+		jsonReply(w,http.StatusOK,result)
+	})
 	api("GET /api/doq", func(w http.ResponseWriter, r *http.Request) {
 		jsonReply(w, http.StatusOK, m.dnsRelayStatus())
 	})
@@ -176,6 +190,11 @@ func Handler(m *Manager, token string, authOptions ...*Auth) http.Handler {
 		active, err := checkDNSRelay(r.Context(), input)
 		if err != nil { replyError(w, err); return }
 		jsonReply(w, http.StatusOK, map[string]string{"active":active})
+	})
+	api("GET /api/router-apps/installed", func(w http.ResponseWriter, r *http.Request) {
+		_, packages, err := m.routerAppInventory(r.Context())
+		if err != nil { replyError(w, err); return }
+		jsonReply(w, http.StatusOK, map[string]any{"packages":packages, "doqd":outsideDoqdInstalled()})
 	})
 	api("GET /api/router-apps", func(w http.ResponseWriter, r *http.Request) {
 		apps, err := m.listRouterApps(r.Context(), r.URL.Query().Get("refresh") == "1")
