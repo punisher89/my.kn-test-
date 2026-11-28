@@ -3,7 +3,7 @@ name: Publish independent ChatGPT / Codex SSH release
 on:
   push:
     branches:
-      - feature/keenetic-telegram-client-route-beta22-codex
+      - feature/pilot-vps-subscriptions
     paths:
       - .github/workflows/publish-ssh.yml
       - scripts/publish-ssh-release.py
@@ -32,7 +32,7 @@ concurrency:
 
 jobs:
   independent-ssh-release:
-    if: github.repository == 'punisher89/my.kn-test-' && github.ref == 'refs/heads/feature/keenetic-telegram-client-route-beta22-codex'
+    if: github.repository == 'punisher89/my.kn-test-' && github.ref == 'refs/heads/feature/pilot-vps-subscriptions'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -54,6 +54,7 @@ jobs:
           export NODE_PATH="$RUNNER_TEMP/pilot-browser/node_modules"
           export PILOT_CHROMIUM="$(command -v google-chrome)"
           sh scripts/check.sh
+          python3 -m unittest discover -s vps/subscriptions -v
       - name: Verify and publish independent SSH release
         shell: bash
         env:
@@ -66,7 +67,7 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           # Publish only the beta candidate. The legacy migration pointer is separate.
-          test "$(cat VERSION)" = "0.2.0-beta.22"
+          test "$(cat VERSION)" = "0.2.0-beta.25"
           python3 scripts/publish-ssh-release.py --source "$origin" --push
       - name: Verify independent release is reachable via HTTPS
         shell: bash
