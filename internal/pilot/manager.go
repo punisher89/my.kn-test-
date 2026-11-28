@@ -49,6 +49,7 @@ type Snapshot struct {
 	Strategies      []Strategy              `json:"strategies"`
 }
 type Manager struct {
+	dnsRelay dnsRelayService
 	apps routerAppCenter
 	domainJob        *DomainSearch
 	domainQueue      int
@@ -615,6 +616,9 @@ func (m *Manager) Watch(ctx context.Context) {
     }
 }
 func (m *Manager) Close() error {
+	m.dnsRelay.mutex.Lock()
+	m.dnsRelay.stopLocked()
+	m.dnsRelay.mutex.Unlock()
 	m.mu.Lock()
 	m.closed = true
 	if m.cancel != nil {

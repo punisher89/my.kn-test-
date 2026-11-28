@@ -268,6 +268,7 @@ func run() error {
 		return err
 	}
 	defer controlListener.Close()
+	m.RestoreDNSRelay()
 	if *pidFile != "" {
 		if !filepath.IsAbs(*pidFile) {
 			return fmt.Errorf("pidfile должен быть абсолютным")

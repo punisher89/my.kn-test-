@@ -23,6 +23,7 @@ const labels = {
   strategies: "Каталог методов",
   telegram: "Туннель Telegram",
   subscriptions: "Подписки VPS",
+  doq: "DoQ и резервный DNS",
 };
 let state,
   page = "overview",
@@ -956,6 +957,101 @@ function bindTelegramTunnel(){
  run();
 }
 
+function dnsRelayPage() {
+  const fields = (name, title, port) => `<fieldset>
+    <legend>${title}</legend>
+    <label>IP сервера <input name="${name}_ip" placeholder="IP-адрес" autocomplete="off"></label>
+    <label>Имя в TLS-сертификате <input name="${name}_host" placeholder="dns.example.com" autocomplete="off"></label>
+    <label>Порт <input name="${name}_port" type="number" min="1" max="65535" placeholder="${port}"></label>
+    ${name === "https" ? '<label>Путь DoH <input name="https_path" placeholder="/dns-query"></label>' : ""}
+  </fieldset>`;
+  return heading("DoQ и резервный DNS", "Локальная пересылка DNS. Основной протокол DoQ, затем настроенные DoH и DoT.") +
+    `<form id="dns-relay-form" class="panel">
+      <p id="dns-relay-state" role="status">Читаем настройки…</p>
+      ${fields("quic", "DoQ", 853)}
+      ${fields("https", "Резервный DoH", 443)}
+      ${fields("tls", "Резервный DoT", 853)}
+      <div class="form-actions">
+        <button type="button" data-relay-action="check" disabled>Проверить DNS</button>
+        <button type="button" data-relay-action="enable" disabled>Установить и запустить</button>
+        <button type="button" data-relay-action="disable" disabled>Остановить</button>
+      </div>
+      <p id="dns-relay-result" aria-live="polite"></p>
+      <p id="dns-relay-upstream"></p>
+    </form>`;
+}
+
+function paintDNSRelayState(form, view, populate = false) {
+  if (!form.isConnected) return;
+  $("#dns-relay-state").textContent = view.error || (view.running
+    ? "Работает на " + view.address + (view.active ? " · последний ответ: " + view.active : " · ожидается DNS-запрос")
+    : "Сервис выключен");
+  $("#dns-relay-upstream").textContent = view.address.startsWith("127.")
+    ? "Локальный адрес " + view.address + ". Для штатного DNS Keenetic запустите панель на LAN-адресе."
+    : "Адрес для штатного DNS Keenetic: " + view.address + ". Регистрацию и отключение прежних серверов выполняйте после проверки.";
+  const button = (action) => form.querySelector('[data-relay-action="' + action + '"]');
+  button("enable").textContent = view.running ? "Сохранить и применить" : "Установить и запустить";
+  button("enable").disabled = false;
+  button("check").disabled = false;
+  button("disable").disabled = !view.config.enabled;
+  if (populate) {
+    for (const name of ["quic", "https", "tls"]) {
+      for (const field of ["ip", "host", "port", "path"]) {
+        const input = form.elements[name + "_" + field];
+        if (input) input.value = view.config[name]?.[field] || "";
+      }
+    }
+  }
+}
+
+async function bindDNSRelay() {
+  const form = $("#dns-relay-form");
+  let view;
+  let busy = false;
+  const result = $("#dns-relay-result");
+  try {
+    view = await api("doq");
+    paintDNSRelayState(form, view, true);
+  } catch (error) {
+    if (form.isConnected) result.textContent = error.message;
+    return;
+  }
+  for (const button of form.querySelectorAll("[data-relay-action]")) {
+    button.onclick = async () => {
+      if (busy) return;
+      busy = true;
+      const action = button.dataset.relayAction;
+      for (const control of form.querySelectorAll("button")) control.disabled = true;
+      const upstream = (name) => ({
+        ip: form.elements[name + "_ip"].value.trim(),
+        host: form.elements[name + "_host"].value.trim(),
+        port: Number(form.elements[name + "_port"].value),
+        ...(name === "https" && {path: form.elements.https_path.value.trim()}),
+      });
+      const config = action === "disable" ? {...view.config, enabled: false} : {
+        enabled: action === "enable",
+        quic: upstream("quic"), https: upstream("https"), tls: upstream("tls"),
+      };
+      result.textContent = action === "check" ? "Проверяем DNS-ответ…" : "Применяем настройки…";
+      try {
+        if (action === "check") {
+          const check = await api("doq/check", "POST", config);
+          result.textContent = "Ответ получен через " + check.active;
+        } else {
+          view = await api("doq", "PUT", config);
+          result.textContent = view.running ? "DNS-пересылка запущена." : "DNS-пересылка остановлена.";
+        }
+      } catch (error) {
+        result.textContent = error.message;
+      } finally {
+        busy = false;
+        paintDNSRelayState(form, view, action === "disable");
+      }
+    };
+  }
+  form.addEventListener("submit", (event) => event.preventDefault());
+}
+
 function routerAppsPage() {
   return heading("Приложения", "Небольшой каталог для Keenetic с Entware.",
     '<button type="button" id="router-apps-refresh">Проверить версии</button>') +
@@ -1078,6 +1174,7 @@ function renderPage() {
             ? settings()
             : page === "device" ? devicePage()
             : page === "updates" ? updatesPage()
+            : page === "doq" ? dnsRelayPage()
             : page === "apps" ? routerAppsPage()
             : page === "subscriptions" ? subscriptionsPage()
             : page === "telegram" ? telegramTunnelPage()
@@ -1100,6 +1197,7 @@ function renderPage() {
   bindActions();
   if (page === "subscriptions") bindSubscriptionsPage();
   if (page === "apps") bindRouterApps();
+  if (page === "doq") bindDNSRelay();
   if(page==="telegram")bindTelegramTunnel();
   if(page==="overview"){loadTelemetry();loadOverviewBoxes();}
   if(page==="device"){loadDevice();bindDNSProbes();}

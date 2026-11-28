@@ -161,6 +161,22 @@ func Handler(m *Manager, token string, authOptions ...*Auth) http.Handler {
 		jsonReply(w,200,result)
 	})
 	api("GET /api/preflight", func(w http.ResponseWriter, r *http.Request) { jsonReply(w, 200, m.Preflight()) })
+	api("GET /api/doq", func(w http.ResponseWriter, r *http.Request) {
+		jsonReply(w, http.StatusOK, m.dnsRelayStatus())
+	})
+	api("PUT /api/doq", func(w http.ResponseWriter, r *http.Request) {
+		var input dnsRelayConfig
+		if !read(w, r, &input) { return }
+		if err := m.configureDNSRelay(input); err != nil { replyError(w, err); return }
+		jsonReply(w, http.StatusOK, m.dnsRelayStatus())
+	})
+	api("POST /api/doq/check", func(w http.ResponseWriter, r *http.Request) {
+		var input dnsRelayConfig
+		if !read(w, r, &input) { return }
+		active, err := checkDNSRelay(r.Context(), input)
+		if err != nil { replyError(w, err); return }
+		jsonReply(w, http.StatusOK, map[string]string{"active":active})
+	})
 	api("GET /api/router-apps", func(w http.ResponseWriter, r *http.Request) {
 		apps, err := m.listRouterApps(r.Context(), r.URL.Query().Get("refresh") == "1")
 		if err != nil { replyError(w, err); return }
