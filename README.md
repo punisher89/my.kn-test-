@@ -165,24 +165,26 @@ YouTube» в разделе сервисов восстанавливает ра
 443 и 5222. Она по умолчанию выключена и не претендует на проверку
 звонков или всего нативного Telegram.
 
-Доступность alpha.18 в меню зависит от публикации подписанного релиза
-через `scripts/publish-packages.py` с существующим закрытым ключом обновлений.
-До публикации действующий подписанный выпуск — alpha.17.
+Первый выпуск после alpha.17 доступен через SSH.
+[Установщик alpha.18 (ChatGPT)](https://raw.githubusercontent.com/punisher89/my.kn-test-/refs/heads/ssh-releases/v0.2.0-alpha.18/install-chatgpt.sh).
+Подписанный канал по-прежнему публикует alpha.17.
 
 - [Установка и проверка на роутере](docs/INSTALL.md)
 - [Архитектура и границы самостоятельности](docs/ARCHITECTURE.md)
 - [Проверки и сборка](#разработка-прототипа)
 
-## Установить одной командой
+## Установить или обновить до beta.22 (Codex)
 
 Прямые ссылки ниже требуют **публичного репозитория**. Приватный GitHub
 возвращает `404` без авторизации, даже когда файл существует. Для приватного
 размещения используйте готовый офлайн-комплект; см. [инструкцию](docs/INSTALL.md).
 
-Выполните **в SSH-оболочке Entware от root**:
+На Keenetic с Entware выполните **в SSH-оболочке от root**. Команда подходит
+и для перехода с alpha.17. [Установщик beta.22 (Codex)](https://raw.githubusercontent.com/punisher89/my.kn-test-/refs/heads/ssh-releases/v0.2.0-beta.22/install-codex.sh).
+[Установщик beta.10 (ChatGPT)](https://raw.githubusercontent.com/punisher89/my.kn-test-/refs/heads/ssh-releases/v0.2.0-beta.10/install-chatgpt.sh) доступен для канала ChatGPT.
 
 ```sh
-opkg update && opkg install curl ca-bundle && curl -fsSL https://raw.githubusercontent.com/punisher89/my.kn-test-/refs/heads/feature/keenetic-pilot/install.sh -o /tmp/keenetic-pilot-install.sh && sh /tmp/keenetic-pilot-install.sh
+opkg update && opkg install curl ca-bundle && curl -fsSL https://raw.githubusercontent.com/punisher89/my.kn-test-/refs/heads/ssh-releases/v0.2.0-beta.22/install-codex.sh -o /tmp/keenetic-pilot-install.sh && sh /tmp/keenetic-pilot-install.sh
 ```
 
 Скрипт сам выберет архитектуру, загрузит готовый пакет с проверкой SHA-256,
