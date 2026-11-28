@@ -1621,3 +1621,28 @@ html { scrollbar-gutter: stable; }
 .telegram-telemetry { min-height:0; margin-bottom:12px; }
 .telegram-telemetry .telemetry-cell > strong { font-size:16px; }
 #telegram-tunnel-measure-result { margin:10px 0 16px; overflow-wrap:anywhere; }
+
+.sidebar nav { margin-top: 28px; }
+.nav-group { min-width: 0; }
+.nav-group > summary {
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  color: var(--text);
+  font-size: 12px;
+  cursor: pointer;
+}
+.nav-group-links { display: grid; gap: 3px; padding: 4px 0 4px 8px; }
+.sidebar nav .nav-group-links a { white-space: normal; }
+.sidebar nav :is(summary, a):focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+@media (max-width: 730px) {
+  .sidebar nav {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: start;
+    margin-top: 14px;
+    overflow: visible;
+  }
+  .sidebar nav > a { white-space: normal; }
+  .nav-group > summary { padding: 9px; }
+}

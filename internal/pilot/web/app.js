@@ -21,6 +21,7 @@ const labels = {
   adaptive: "Коробки обхода",
   strategies: "Каталог методов",
   telegram: "Туннель Telegram",
+  subscriptions: "Подписки VPS",
 };
 let state,
   page = "overview",
@@ -954,15 +955,62 @@ function bindTelegramTunnel(){
  run();
 }
 
+function subscriptionsPage() {
+  return heading("Подписки VPS", "Вход и управление доступом к защищённому DNS через VPS.") +
+    `<form id="vps-portal-form" class="panel">
+      <label for="vps-portal-address">HTTPS-адрес панели VPS</label>
+      <input id="vps-portal-address" type="url" required placeholder="https://dns.example.com">
+      <button type="submit">Открыть панель VPS</button>
+      <button id="vps-portal-forget" type="button">Забыть адрес</button>
+      <p id="vps-portal-error" role="status"></p>
+    </form>`;
+}
+
+function bindSubscriptionsPage() {
+  const form = $("#vps-portal-form");
+  const address = $("#vps-portal-address");
+  const message = $("#vps-portal-error");
+  const storageKey = "pilot-subscription-origin";
+  try { address.value = localStorage.getItem(storageKey) || ""; } catch {}
+  form.onsubmit = (event) => {
+    event.preventDefault();
+    let url;
+    try { url = new URL(address.value); } catch {}
+    if (!url || url.protocol !== "https:" || url.username || url.password ||
+        url.pathname !== "/" || url.search || url.hash) {
+      message.textContent = "Укажите только HTTPS-адрес VPS, без логина, пароля и пути.";
+      return;
+    }
+    try { localStorage.setItem(storageKey, url.origin); } catch {}
+    window.open(url.origin, "_blank", "noopener,noreferrer");
+  };
+  $("#vps-portal-forget").onclick = () => {
+    try { localStorage.removeItem(storageKey); } catch {}
+    address.value = "";
+    message.textContent = "";
+    address.focus();
+  };
+}
+
 function renderPage() {
   if (batch && location.hash && location.hash !== "#overview") cancelBatch();
   page = location.hash.slice(1);
   if (page === "geo") page = "telegram";
   if (!labels[page]) page = "overview";
   $("#breadcrumb").textContent = labels[page];
-  document
-    .querySelectorAll("[data-page]")
-    .forEach((a) => a.classList.toggle("active", a.dataset.page === page));
+  const navigation = document.querySelectorAll(".sidebar nav [data-page]");
+  for (const link of navigation) {
+    const current = link.dataset.page === page;
+    const wasCurrent = link.classList.contains("active");
+    link.classList.toggle("active", current);
+    if (current) {
+      link.setAttribute("aria-current", "page");
+      const group = link.closest(".nav-group");
+      if (group && !wasCurrent) group.open = true;
+    } else {
+      link.removeAttribute("aria-current");
+    }
+  }
   $("#content").innerHTML =
     page === "overview"
       ? overview()
@@ -974,6 +1022,7 @@ function renderPage() {
             ? settings()
             : page === "device" ? devicePage()
             : page === "updates" ? updatesPage()
+            : page === "subscriptions" ? subscriptionsPage()
             : page === "telegram" ? telegramTunnelPage()
             : page === "strategies"
               ? strategyCatalog()
@@ -992,6 +1041,7 @@ function renderPage() {
                     ) +
                     '<div class="panel"><h2>Уведомления текущего сеанса</h2><div id="notification-center"></div></div><div class="panel"><pre id="log-view" class="log-view">Загрузка…</pre></div>';
   bindActions();
+  if (page === "subscriptions") bindSubscriptionsPage();
   if(page==="telegram")bindTelegramTunnel();
   if(page==="overview"){loadTelemetry();loadOverviewBoxes();}
   if(page==="device"){loadDevice();bindDNSProbes();}

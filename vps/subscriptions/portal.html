@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pilot · Подписки</title>
+<link rel="stylesheet" href="/portal.css">
+<script src="/portal.js" defer></script>
+<main>
+  <h1>Подписки Pilot</h1>
+  <form id="login">
+    <label>Логин <input name="username" autocomplete="username" required maxlength="48"></label>
+    <label>Пароль <input name="password" type="password" autocomplete="current-password" required maxlength="43"></label>
+    <button type="submit" disabled>Войти</button>
+  </form>
+  <p id="status" role="status" aria-live="polite"></p>
+  <section id="account" hidden>
+    <button id="logout" type="button">Выйти</button>
+    <section id="admin" hidden>
+      <h2 id="server"></h2>
+      <form id="issue">
+        <label>Логин пользователя <input name="username" required maxlength="48" pattern="[A-Za-z0-9_.\-]{1,48}"></label>
+        <label>Дней доступа <input name="days" type="number" value="30" min="1" max="365" required></label>
+        <button type="submit">Выдать или заменить пароль</button>
+      </form>
+      <p id="issued" hidden>Скопируй пароль сейчас. При повторном открытии он не отображается.
+        <input id="issued-password" readonly aria-label="Новый пароль подписки" autocomplete="off" spellcheck="false">
+        <button id="hide-password" type="button">Скрыть пароль</button>
+      </p>
+      <ul id="subscriptions"></ul>
+    </section>
+    <section id="subscriber" hidden>
+      <h2>Защищённый DNS</h2>
+      <p id="expiry"></p>
+      <p id="endpoint"></p>
+    </section>
+  </section>
+</main>
+</html>
