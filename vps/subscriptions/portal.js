@@ -19,14 +19,14 @@ async function request(path, method = "GET", data) {
   return result;
 }
 
-function hidePassword() {
+function hideKey() {
   $("issued").hidden = true;
-  $("issued-password").value = "";
+  $("issued-key").value = "";
 }
 
 function logout() {
   authorization = "";
-  hidePassword();
+  hideKey();
   $("account").hidden = true;
   $("admin").hidden = true;
   $("subscriber").hidden = true;
@@ -39,33 +39,104 @@ function formatDate(seconds) {
   return new Date(seconds * 1000).toLocaleString("ru-RU");
 }
 
-async function listSubscriptions() {
-  const rows = await request("/api/subscriptions");
-  const items = rows.map(({ id, username, expires, revoked }) => {
-    const item = document.createElement("li");
-    item.textContent = username + " · " + (revoked ? "отозвана" : "до " + formatDate(expires));
-    if (!revoked) {
-      const button = document.createElement("button");
-      button.type = "button";
-      button.textContent = "Отозвать";
-      button.onclick = async () => {
-        button.disabled = true;
-        try {
-          await request("/api/subscriptions/" + id, "DELETE");
-          hidePassword();
-          await listSubscriptions();
-          status.textContent = "Доступ отозван.";
-        } catch (error) {
-          button.disabled = false;
-          status.textContent = error.message;
-        }
-      };
-      item.append(button);
+function actionButton(label, run) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.textContent = label;
+  button.onclick = async () => {
+    button.disabled = true;
+    try {
+      await run();
+    } catch (error) {
+      if (authorization) status.textContent = error.message;
+    } finally {
+      button.disabled = false;
     }
+  };
+  return button;
+}
+
+let subscriptions = [];
+
+async function listSubscriptions() {
+  subscriptions = await request("/api/subscriptions");
+  const counts = new Intl.NumberFormat("ru-RU");
+  const now = Date.now() / 1000;
+  const items = subscriptions.map((entry) => {
+    const item = document.createElement("li");
+    const title = document.createElement("h3");
+    const summary = document.createElement("p");
+    const usage = document.createElement("p");
+    const actions = document.createElement("div");
+    actions.className = "key-actions";
+    const path = "/api/subscriptions/" + entry.id;
+    title.textContent = entry.label;
+    const state = entry.revoked ? "Отозван" : entry.blocked ? "Заблокирован" :
+      entry.expires <= now ? "Истёк" : "Действует до " + formatDate(entry.expires);
+    const activity = entry.last_seen ? formatDate(entry.last_seen) : "запросов пока нет";
+    summary.textContent = state + " · Последняя активность: " + activity;
+    const quota = entry.quota ? " из " + counts.format(entry.quota) : "";
+    usage.textContent = "Сегодня: " + counts.format(entry.usage_today) + quota +
+      " · Всего запросов: " + counts.format(entry.requests) +
+      " · DNS: принято " + counts.format(entry.received_bytes) +
+      " Б, отправлено " + counts.format(entry.sent_bytes) + " Б";
+    item.append(title, summary, usage, actions);
+
+    async function moderate(action, data) {
+      await request(path + "/" + action, "POST", data);
+      await listSubscriptions();
+    }
+    if (!entry.revoked) {
+      actions.append(actionButton(entry.blocked ? "Разблокировать" : "Заблокировать",
+        () => moderate(entry.blocked ? "unblock" : "block", {})));
+      actions.append(actionButton("Изменить лимит", async () => {
+        const value = prompt("Запросов за сутки (0 — без лимита)", String(entry.quota));
+        if (value === null) return;
+        if (!/^\d{1,7}$/.test(value.trim()) || Number(value) > 1000000) {
+          throw new Error("Укажи целое число от 0 до 1 000 000");
+        }
+        await moderate("quota", {quota: Number(value)});
+      }));
+      actions.append(actionButton("Отозвать ключ", async () => {
+        if (!confirm("Окончательно отозвать ключ «" + entry.label + "»?")) return;
+        await request(path, "DELETE");
+        hideKey();
+        await listSubscriptions();
+      }));
+    }
+    actions.append(actionButton("Добавить варн", async () => {
+      const reason = prompt("Причина предупреждения");
+      if (reason === null) return;
+      await moderate("warn", {reason: reason.trim()});
+    }));
+    const history = document.createElement("details");
+    const header = document.createElement("summary");
+    header.textContent = "Варны (" + entry.warning_count + ")";
+    const warnings = document.createElement("ol");
+    history.append(header, warnings);
+    history.ontoggle = async () => {
+      if (!history.open) return;
+      try {
+        const entries = await request(path + "/warnings");
+        warnings.replaceChildren(...entries.map((warning) => {
+          const line = document.createElement("li");
+          line.textContent = formatDate(warning.created) + " · " + warning.reason;
+          return line;
+        }));
+      } catch (error) {
+        if (authorization) status.textContent = error.message;
+      }
+    };
+    item.append(history);
     return item;
   });
   $("subscriptions").replaceChildren(...items);
 }
+
+$("refresh-subscriptions").onclick = async () => {
+  try { await listSubscriptions(); }
+  catch (error) { if (authorization) status.textContent = error.message; }
+};
 
 const login = $("login");
 const loginButton = login.querySelector("button");
@@ -76,7 +147,7 @@ login.onsubmit = async (event) => {
   event.preventDefault();
   if (location.protocol !== "https:" || loginButton.disabled) return;
   loginButton.disabled = true;
-  authorization = "Bearer " + login.elements.username.value + "." + login.elements.password.value;
+  authorization = "Bearer " + login.elements.key.value.trim();
   login.reset();
   try {
     const access = await request("/api/access");
@@ -85,7 +156,7 @@ login.onsubmit = async (event) => {
       $("server").textContent = access.server + " · на связи";
       $("admin").hidden = false;
     } else {
-      $("expiry").textContent = "Доступ для " + access.username + " до " + formatDate(access.expires);
+      $("expiry").textContent = "Ключ действует до " + formatDate(access.expires);
       $("endpoint").textContent = location.origin + "/dns-query";
       $("subscriber").hidden = false;
     }
@@ -100,21 +171,21 @@ login.onsubmit = async (event) => {
   }
 };
 $("logout").onclick = logout;
-$("hide-password").onclick = hidePassword;
+$("hide-key").onclick = hideKey;
 $("issue").onsubmit = async (event) => {
   event.preventDefault();
   const form = event.currentTarget;
   const button = form.querySelector("button");
-  const username = form.elements.username.value;
-  if (Array.from($("subscriptions").children).some((item) => item.textContent.startsWith(username + " · "))
-      && !confirm("Заменить пароль для " + username + "?")) return;
+  const label = form.elements.label.value.trim();
+  if (subscriptions.some((entry) => entry.label === label)
+      && !confirm("Заменить ключ «" + label + "»?")) return;
   button.disabled = true;
-  hidePassword();
+  hideKey();
   try {
     const result = await request("/api/subscriptions", "POST", {
-      username, days: Number(form.elements.days.value),
+      label, days: Number(form.elements.days.value), quota: Number(form.elements.quota.value),
     });
-    $("issued-password").value = result.password;
+    $("issued-key").value = result.key;
     $("issued").hidden = false;
     status.textContent = "Подписка выдана.";
     await listSubscriptions();

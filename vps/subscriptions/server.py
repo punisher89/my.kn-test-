@@ -1,6 +1,7 @@
 """Keenetic Pilot DNS subscriptions. Serve directly with TLS or behind an HTTPS proxy."""
 
 import argparse
+from contextlib import closing
 import hashlib
 import hmac
 import json
@@ -23,6 +24,8 @@ MAX_DNS = 65535
 USERNAME = re.compile(r"[a-zA-Z0-9_.-]{1,48}")
 PASSWORD = re.compile(r"[a-zA-Z0-9_-]{43}")
 
+ACCESS_KEY = re.compile(r"kp_[a-zA-Z0-9_-]{43}")
+
 
 def digest(value):
     return hashlib.sha256(value.encode("ascii")).digest()
@@ -31,11 +34,24 @@ def digest(value):
 class Store:
     def __init__(self, path):
         self.path = path
-        self.query("""CREATE TABLE IF NOT EXISTS subscriptions (
-            id TEXT PRIMARY KEY, username TEXT NOT NULL UNIQUE,
-            password_hash BLOB NOT NULL, expires INTEGER NOT NULL,
-            revoked INTEGER NOT NULL DEFAULT 0
-        )""")
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("""CREATE TABLE IF NOT EXISTS subscriptions (
+                id TEXT PRIMARY KEY, username TEXT NOT NULL UNIQUE,
+                password_hash BLOB NOT NULL, expires INTEGER NOT NULL,
+                revoked INTEGER NOT NULL DEFAULT 0
+            )""")
+            columns = {row[1] for row in db.execute("PRAGMA table_info(subscriptions)")}
+            for name in ("blocked", "quota", "usage_day", "usage_today",
+                         "requests", "received_bytes", "sent_bytes", "last_seen"):
+                if name not in columns:
+                    db.execute(f"ALTER TABLE subscriptions ADD COLUMN {name} INTEGER NOT NULL DEFAULT 0")
+            db.execute("CREATE INDEX IF NOT EXISTS subscriptions_secret ON subscriptions(password_hash)")
+            db.execute("""CREATE TABLE IF NOT EXISTS warnings (
+                id INTEGER PRIMARY KEY, username TEXT NOT NULL, reason TEXT NOT NULL,
+                created INTEGER NOT NULL
+            )""")
+            db.execute("CREATE INDEX IF NOT EXISTS warnings_user ON warnings(username, id)")
 
     def query(self, sql, parameters=()):
         db = sqlite3.connect(self.path)
@@ -46,36 +62,89 @@ class Store:
         finally:
             db.close()
 
-    def issue(self, username, days):
-        if not isinstance(username, str) or not USERNAME.fullmatch(username) or username == "admin":
-            raise ValueError("Недопустимый логин")
+    def issue(self, label, days, quota=0):
+        if not isinstance(label, str) or not 1 <= len(label.strip()) <= 48 or not label.isprintable():
+            raise ValueError("Укажите название ключа длиной от 1 до 48 символов")
+        label = label.strip()
         if type(days) is not int or not 1 <= days <= 365:
             raise ValueError("Срок должен составлять от 1 до 365 дней")
-        password = secrets.token_urlsafe(32)
+        self.validate_quota(quota)
+        key = "kp_" + secrets.token_urlsafe(32)
         identifier = secrets.token_hex(16)
         expires = int(time.time()) + days * 86400
-        self.query("""INSERT INTO subscriptions VALUES (?, ?, ?, ?, 0)
-            ON CONFLICT(username) DO UPDATE SET id=excluded.id,
-            password_hash=excluded.password_hash, expires=excluded.expires, revoked=0""",
-            (identifier, username, digest(password), expires))
-        return {"username": username, "password": password, "expires": expires}
+        self.query("""INSERT INTO subscriptions (id, username, password_hash, expires, quota)
+            VALUES (?, ?, ?, ?, ?) ON CONFLICT(username) DO UPDATE SET
+            id=excluded.id, password_hash=excluded.password_hash, expires=excluded.expires,
+            quota=excluded.quota, revoked=0""",
+            (identifier, label, digest(key), expires, quota))
+        return {"label": label, "key": key, "expires": expires}
 
-    def verify(self, username, password):
-        rows = self.query("""SELECT password_hash, expires FROM subscriptions
-            WHERE username=? AND revoked=0 AND expires>?""", (username, int(time.time())))
-        expected = rows[0]["password_hash"] if rows else bytes(32)
-        if hmac.compare_digest(digest(password), expected) and rows:
-            return rows[0]["expires"]
-        return None
+    @staticmethod
+    def validate_quota(quota):
+        if type(quota) is not int or not 0 <= quota <= 1000000:
+            raise ValueError("Лимит должен составлять от 0 до 1 000 000 запросов")
+
+    def verify(self, credential):
+        if ACCESS_KEY.fullmatch(credential):
+            rows = self.query("""SELECT id, username, expires, blocked FROM subscriptions
+                WHERE password_hash=? AND revoked=0 AND expires>?""",
+                (digest(credential), int(time.time())))
+        else:
+            label, _, secret = credential.rpartition(".")
+            if not USERNAME.fullmatch(label) or not PASSWORD.fullmatch(secret):
+                return None
+            rows = self.query("""SELECT id, username, expires, blocked FROM subscriptions
+                WHERE username=? AND password_hash=? AND revoked=0 AND expires>?""",
+                (label, digest(secret), int(time.time())))
+        return rows[0] if rows else None
 
     def list(self):
-        return [dict(row) for row in self.query(
-            "SELECT id, username, expires, revoked FROM subscriptions ORDER BY username")]
+        day = int(time.time()) // 86400
+        return [dict(row) for row in self.query("""SELECT id, username AS label, expires, revoked, blocked,
+            quota, requests, received_bytes, sent_bytes, last_seen,
+            CASE WHEN usage_day=? THEN usage_today ELSE 0 END AS usage_today,
+            (SELECT COUNT(*) FROM warnings w WHERE w.username=s.username) AS warning_count
+            FROM subscriptions s ORDER BY username""", (day,))]
+
+    def consume(self, identifier, size):
+        now = int(time.time())
+        day = now // 86400
+        return bool(self.query("""UPDATE subscriptions SET
+            usage_today=CASE WHEN usage_day=? THEN usage_today+1 ELSE 1 END,
+            usage_day=?, requests=requests+1, received_bytes=received_bytes+?, last_seen=?
+            WHERE id=? AND revoked=0 AND blocked=0 AND expires>? AND
+            (quota=0 OR usage_day<>? OR usage_today<quota) RETURNING id""",
+            (day, day, size, now, identifier, now, day)))
+
+    def record_response(self, identifier, size):
+        return bool(self.query("""UPDATE subscriptions SET sent_bytes=sent_bytes+?
+            WHERE id=? AND revoked=0 AND blocked=0 AND expires>? RETURNING id""",
+            (size, identifier, int(time.time()))))
 
     def revoke(self, identifier):
         return bool(self.query(
             "UPDATE subscriptions SET revoked=1 WHERE id=? AND revoked=0 RETURNING id",
             (identifier,)))
+
+    def moderate(self, identifier, action, data):
+        if action == "quota":
+            self.validate_quota(data.get("quota"))
+            return bool(self.query("UPDATE subscriptions SET quota=? WHERE id=? RETURNING id",
+                                   (data["quota"], identifier)))
+        if action in {"block", "unblock"}:
+            return bool(self.query("UPDATE subscriptions SET blocked=? WHERE id=? RETURNING id",
+                                   (int(action == "block"), identifier)))
+        reason = data.get("reason")
+        if not isinstance(reason, str) or not 1 <= len(reason.strip()) <= 300 or not reason.isprintable():
+            raise ValueError("Укажите причину предупреждения длиной от 1 до 300 символов")
+        return bool(self.query("""INSERT INTO warnings (username, reason, created)
+            SELECT username, ?, ? FROM subscriptions WHERE id=? RETURNING id""",
+            (reason.strip(), int(time.time()), identifier)))
+
+    def warnings(self, identifier):
+        return [dict(row) for row in self.query("""SELECT reason, created FROM warnings
+            WHERE username=(SELECT username FROM subscriptions WHERE id=?)
+            ORDER BY id DESC LIMIT 50""", (identifier,))]
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -155,20 +224,19 @@ class Portal(BaseHTTPRequestHandler):
     def credentials(self, admin=False):
         header = self.headers.get("Authorization", "")
         scheme, _, credentials = header.partition(" ")
-        # The final dot separates the username from the generated password.
-        username, _, password = credentials.rpartition(".")
-        if scheme != "Bearer" or not USERNAME.fullmatch(username) or not PASSWORD.fullmatch(password):
-            raise RequestError(401, "Нужен логин и пароль подписки")
-        if username == "admin" and hmac.compare_digest(digest(password), self.server.admin_hash):
+        if scheme != "Bearer":
+            raise RequestError(401, "Нужен ключ доступа")
+        admin_key = credentials.removeprefix("admin.")
+        if PASSWORD.fullmatch(admin_key) and hmac.compare_digest(digest(admin_key), self.server.admin_hash):
             if self.path == "/dns-query":
                 raise RequestError(403, "Для DNS нужен пользовательский ключ")
-            return username, None
-        expires = self.server.store.verify(username, password)
-        if expires is None:
+            return None
+        subscriber = self.server.store.verify(credentials)
+        if subscriber is None:
             raise RequestError(401, "Доступ недействителен или истёк")
-        if admin:
-            raise RequestError(403, "Требуется ключ администратора")
-        return username, expires
+        if admin or subscriber["blocked"]:
+            raise RequestError(403, "Доступ запрещён" if admin else "Ключ заблокирован")
+        return subscriber
 
     def body(self, media, maximum):
         if self.headers.get_content_type() != media:
@@ -194,30 +262,50 @@ class Portal(BaseHTTPRequestHandler):
                 }[self.path]
                 return self.respond(200, (ROOT / file).read_bytes(), media)
             if self.path == "/api/access":
-                username, expires = self.credentials()
-                if username == "admin":
+                subscriber = self.credentials()
+                if subscriber is None:
                     return self.respond(200, {"role": "admin", "server": self.server.name})
-                return self.respond(200, {"role": "subscriber", "username": username,
-                                          "expires": expires, "service": "DoH"})
+                return self.respond(200, {"role": "subscriber", "expires": subscriber["expires"], "service": "DoH"})
             if self.path == "/api/subscriptions":
                 self.credentials(admin=True)
                 return self.respond(200, self.server.store.list())
+            match = re.fullmatch(r"/api/subscriptions/([0-9a-f]{32})/warnings", self.path)
+            if match:
+                self.credentials(admin=True)
+                return self.respond(200, self.server.store.warnings(match[1]))
         elif self.command == "POST":
+            match = re.fullmatch(r"/api/subscriptions/([0-9a-f]{32})/(block|unblock|quota|warn)", self.path)
+            if match:
+                self.credentials(admin=True)
+                data = json.loads(self.body("application/json", 4096))
+                if not isinstance(data, dict):
+                    raise RequestError(400, "Ожидается объект")
+                if self.server.store.moderate(match[1], match[2], data):
+                    return self.respond(204, b"")
+                raise RequestError(404, "Ключ не найден")
             if self.path == "/api/subscriptions":
                 self.credentials(admin=True)
                 data = json.loads(self.body("application/json", 1024))
                 if not isinstance(data, dict):
                     raise RequestError(400, "Ожидается объект")
-                return self.respond(201, self.server.store.issue(data.get("username"), data.get("days")))
+                return self.respond(201, self.server.store.issue(data.get("label"), data.get("days"), data.get("quota", 0)))
             if self.path == "/dns-query":
-                self.credentials()
+                subscriber = self.credentials()
+                identifier = subscriber["id"]
                 query = self.body(DNS_MEDIA, MAX_DNS)
                 if len(query) < 17 or query[2] & 0xF8 or query[4:6] != b"\x00\x01":
                     raise RequestError(400, "Некорректный DNS-запрос")
+                if not self.server.store.consume(identifier, len(query)):
+                    subscriber = self.credentials()
+                    if subscriber["id"] != identifier:
+                        raise RequestError(403, "Ключ заменён")
+                    raise RequestError(429, "Суточный лимит DNS-запросов исчерпан")
                 try:
                     result = self.server.resolve(query)
                 except (OSError, URLError, ValueError):
                     raise RequestError(502, "Внешний резолвер недоступен") from None
+                if not self.server.store.record_response(identifier, len(result)):
+                    raise RequestError(403, "Доступ по ключу остановлен")
                 return self.respond(200, result, DNS_MEDIA)
         elif self.command == "DELETE" and re.fullmatch(r"/api/subscriptions/[0-9a-f]{32}", self.path):
             self.credentials(admin=True)
@@ -245,7 +333,7 @@ class Portal(BaseHTTPRequestHandler):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--generate-password", action="store_true")
+    parser.add_argument("--generate-admin-key", "--generate-password", dest="generate_admin_key", action="store_true")
     parser.add_argument("--admin-file", type=Path)
     parser.add_argument("--database", type=Path, default=Path("subscriptions.sqlite"))
     parser.add_argument("--name", default="Pilot DNS")
@@ -255,7 +343,7 @@ def main():
     parser.add_argument("--tls-key")
     parser.add_argument("--upstream", default="https://cloudflare-dns.com/dns-query")
     args = parser.parse_args()
-    if args.generate_password:
+    if args.generate_admin_key:
         print(secrets.token_urlsafe(32))
         return
     if not args.admin_file or args.admin_file.stat().st_mode & 0o077:
@@ -264,7 +352,7 @@ def main():
         parser.error("Для внешнего адреса нужен TLS")
     password = args.admin_file.read_text().strip()
     if not PASSWORD.fullmatch(password):
-        parser.error("Используйте пароль, созданный через --generate-password")
+        parser.error("Создайте ключ администратора через --generate-admin-key")
     os.umask(0o077)
     with SubscriptionServer((args.bind, args.port), Portal) as server:
         server.name = args.name

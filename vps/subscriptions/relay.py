@@ -9,7 +9,7 @@ from threading import BoundedSemaphore, Thread
 from urllib.parse import urlsplit
 from urllib.request import ProxyHandler, Request, build_opener
 
-from server import DNS_MEDIA, MAX_DNS, NoRedirect, PASSWORD, USERNAME
+from server import DNS_MEDIA, MAX_DNS, NoRedirect, ACCESS_KEY, PASSWORD, USERNAME
 
 
 def resolver(config):
@@ -19,9 +19,15 @@ def resolver(config):
             or endpoint_parts.username is not None or endpoint_parts.query
             or endpoint_parts.fragment or endpoint_parts.path != "/dns-query"):
         raise ValueError("Нужен HTTPS-адрес Pilot с путём /dns-query")
-    if config["username"] == "admin" or not USERNAME.fullmatch(config["username"]) or not PASSWORD.fullmatch(config["password"]):
-        raise ValueError("Нужны отдельные логин и пароль подписки")
-    authorization = "Bearer " + config["username"] + "." + config["password"]
+    key = config.get("key")
+    if key is None:
+        username, password = config["username"], config["password"]
+        if username == "admin" or not USERNAME.fullmatch(username) or not PASSWORD.fullmatch(password):
+            raise ValueError("Нужен личный ключ подписки")
+        key = username + "." + password
+    elif not ACCESS_KEY.fullmatch(key):
+        raise ValueError("Нужен личный ключ подписки")
+    authorization = "Bearer " + key
     opener = build_opener(ProxyHandler({}), NoRedirect())
 
     def resolve(query):
@@ -126,7 +132,7 @@ def main():
     try:
         resolve = resolver(json.loads(args.credentials.read_text()))
     except (KeyError, TypeError, ValueError):
-        parser.error("Проверьте HTTPS-адрес, логин и пароль подписки в JSON")
+        parser.error("Проверьте HTTPS-адрес и личный ключ подписки в JSON")
     address = ("127.0.0.1", args.port)
     slots = BoundedSemaphore(16)
     with UDPServer(address, UDPQuery) as udp, TCPServer(address, TCPQuery) as tcp:

@@ -21,6 +21,10 @@ for ARCH in $ARCHES; do
     cp -R dependencies/nfqws2-files "$PKG/dependencies/"
     cp README.md THIRD_PARTY.md LICENSE VERSION "$PKG/"
     cp -R docs "$PKG/docs"
+    mkdir -p "$PKG/vps/subscriptions"
+    for FILE in README.md server.py relay.py portal.html portal.js portal.css; do
+        cp "vps/subscriptions/$FILE" "$PKG/vps/subscriptions/"
+    done
     cp -R lua "$PKG/lua"
     chmod 755 "$PKG/lua"
     chmod 644 "$PKG/lua/"*

@@ -8,5 +8,11 @@ button { background: #1d3e30; color: inherit; cursor: pointer; }
 input { max-width: 100%; box-sizing: border-box; }
 li { margin: .65rem 0; }
 li button { margin-inline-start: .5rem; }
-#issued-password { display: block; width: 29rem; margin: .5rem 0; }
+#issued-key { display: block; width: 29rem; margin: .5rem 0; }
 #endpoint { overflow-wrap: anywhere; }
+
+#subscriptions { list-style: none; padding: 0; }
+#subscriptions > li { padding: 1rem; border: 1px solid #628573; border-radius: .5rem; }
+#subscriptions h3, #subscriptions p { margin: 0 0 .6rem; }
+.key-actions { display: flex; flex-wrap: wrap; gap: .5rem; }
+.key-actions button { margin: 0; }

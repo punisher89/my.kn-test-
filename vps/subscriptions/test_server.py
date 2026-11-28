@@ -51,17 +51,17 @@ class SubscriptionTest(unittest.TestCase):
         finally:
             connection.close()
 
-    def issue(self, username):
-        status, body = self.request("POST", "/api/subscriptions", "admin." + self.password,
-                                    {"username": username, "days": 7})
+    def issue(self, label, quota=0):
+        status, body = self.request("POST", "/api/subscriptions", self.password,
+                                    {"label": label, "days": 7, "quota": quota})
         self.assertEqual(status, 201)
-        return username + "." + body["password"]
+        return body["key"]
 
     def dns(self, identity=None):
         return self.request("POST", "/dns-query", identity, QUERY, DNS_MEDIA)
 
     def test_subscription_permissions_and_immediate_revocation(self):
-        admin = "admin." + self.password
+        admin = self.password
         self.assertEqual(self.request("GET", "/api/access", admin),
                          (200, {"role": "admin", "server": "Test VPS"}))
         alice = self.issue("alice.example")
@@ -70,11 +70,13 @@ class SubscriptionTest(unittest.TestCase):
         self.assertEqual(self.request("POST", "/api/subscriptions", bob, {})[0], 403)
         self.assertEqual(self.dns()[0], 401)
         self.assertEqual(self.dns(admin)[0], 403)
-        self.assertEqual(self.dns("bob." + alice.split(".")[-1])[0], 401)
+        self.assertEqual(self.dns("kp_" + secrets.token_urlsafe(32))[0], 401)
         self.assertEqual(self.forwarded, [])
         self.assertEqual(self.dns(alice)[0], 200)
         _, rows = self.request("GET", "/api/subscriptions", admin)
-        self.assertEqual(set(rows[0]), {"id", "username", "expires", "revoked"})
+        self.assertEqual(rows[0]["label"], "alice.example")
+        self.assertNotIn("key", rows[0])
+        self.assertNotIn("password_hash", rows[0])
         path = "/api/subscriptions/" + rows[0]["id"]
         self.assertEqual(self.request("DELETE", path, bob)[0], 403)
         self.assertEqual(self.request("DELETE", path, admin)[0], 204)
@@ -91,3 +93,46 @@ class SubscriptionTest(unittest.TestCase):
         self.server.store.query("UPDATE subscriptions SET expires=?", (int(time.time()) - 1,))
         self.assertEqual(self.dns(second)[0], 401)
         self.assertEqual(self.forwarded, [])
+
+    def test_moderation_quota_and_private_warning_history(self):
+        key = self.issue("Пример", 1)
+        self.assertEqual(self.dns(key)[0], 200)
+        self.assertEqual(self.dns(key)[0], 429)
+        _, rows = self.request("GET", "/api/subscriptions", self.password)
+        row = rows[0]
+        self.assertEqual((row["usage_today"], row["requests"], row["received_bytes"], row["sent_bytes"]),
+                         (1, 1, len(QUERY), len(QUERY)))
+        self.assertGreater(row["last_seen"], 0)
+        path = "/api/subscriptions/" + row["id"]
+        self.assertEqual(self.request("POST", path + "/warn", key, {"reason": "private"})[0], 403)
+        self.assertEqual(self.request("POST", path + "/warn", self.password, {"reason": "Лимит"}), (204, b""))
+        self.assertEqual(self.request("GET", path + "/warnings", key)[0], 403)
+        _, warnings = self.request("GET", path + "/warnings", self.password)
+        self.assertEqual(warnings[0]["reason"], "Лимит")
+        self.assertGreater(warnings[0]["created"], 0)
+        self.assertEqual(self.request("POST", path + "/block", self.password, {})[0], 204)
+        self.assertEqual(self.dns(key)[0], 403)
+        self.assertEqual(self.request("POST", path + "/quota", self.password, {"quota": 2})[0], 204)
+        self.assertEqual(self.request("POST", path + "/unblock", self.password, {})[0], 204)
+        self.assertEqual(self.dns(key)[0], 200)
+        self.assertEqual(self.dns(key)[0], 429)
+        self.server.store.query("UPDATE subscriptions SET usage_day=usage_day-1")
+        self.assertEqual(self.dns(key)[0], 200)
+        new_key = self.issue("Пример")
+        self.assertEqual(self.dns(key)[0], 401)
+        self.assertEqual(self.dns(new_key)[0], 200)
+        _, rows = self.request("GET", "/api/subscriptions", self.password)
+        self.assertEqual(rows[0]["warning_count"], 1)
+
+    def test_legacy_database_upgrades_without_revoking_keys(self):
+        import sqlite3
+        database = self.server.store.path.parent / "old.sqlite"
+        credential = secrets.token_urlsafe(32)
+        with sqlite3.connect(database) as db:
+            db.execute("""CREATE TABLE subscriptions (id TEXT PRIMARY KEY, username TEXT UNIQUE,
+                password_hash BLOB, expires INTEGER, revoked INTEGER)""")
+            db.execute("INSERT INTO subscriptions VALUES (?, ?, ?, ?, 0)",
+                       ("old", "legacy", digest(credential), int(time.time()) + 900))
+        reopened = Store(database)
+        self.assertEqual(reopened.verify("legacy." + credential)["id"], "old")
+        self.assertEqual(reopened.list()[0]["requests"], 0)
