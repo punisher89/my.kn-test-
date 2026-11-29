@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -74,7 +75,9 @@ func TestVPSSubscriptionsThroughPinnedSSH(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	var passwordAttempts atomic.Int32
 	config := &ssh.ServerConfig{PasswordCallback: func(_ ssh.ConnMetadata, password []byte) (*ssh.Permissions, error) {
+		passwordAttempts.Add(1)
 		if string(password) != "ssh-password" {
 			return nil, os.ErrPermission
 		}
@@ -102,12 +105,24 @@ func TestVPSSubscriptionsThroughPinnedSSH(t *testing.T) {
 	wrong.Fingerprint = "SHA256:" + strings.Repeat("A", 43)
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
+	discovery := vpsCommand{Action: "discover", Connection: &vpsConnection{SSH: sshPasswordRequest{Host: host, Port: port}}}
+	key, err := m.runVPS(ctx, discovery)
+	if err != nil || key.Fingerprint != settings.Fingerprint || key.Trusted || passwordAttempts.Load() != 0 {
+		t.Fatalf("host key was not discovered before authentication: %+v, %v", key, err)
+	}
 	if _, err := m.runVPS(ctx, vpsCommand{Action: "connect", Connection: &wrong}); err == nil || !strings.Contains(err.Error(), "не совпадает") {
 		t.Fatalf("incorrect host key was not rejected: %v", err)
 	}
 	view, err := m.runVPS(ctx, vpsCommand{Action: "connect", Connection: &settings})
 	if err != nil || !view.Connected || view.Server != "VPS test" || string(view.Entries) != "[]" {
 		t.Fatalf("connection failed: %+v, %v", view, err)
+	}
+	key, err = m.runVPS(ctx, discovery)
+	if err != nil || !key.Trusted || passwordAttempts.Load() != 1 {
+		t.Fatalf("saved host key was not reused without authenticating: %+v, %v", key, err)
+	}
+	if _, err := m.runVPS(ctx, vpsCommand{Action: "connect", Connection: &wrong}); err == nil || passwordAttempts.Load() != 1 {
+		t.Fatalf("attempt allowed to replace saved fingerprint: %v", err)
 	}
 	if info, err := os.Stat(filepath.Join(filepath.Dir(configPath), "vps-subscriptions.json")); err != nil || info.Mode().Perm() != 0600 {
 		t.Fatalf("connection was not saved privately: %v", err)

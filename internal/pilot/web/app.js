@@ -1208,8 +1208,7 @@ function subscriptionsPage() {
         <label>Логин SSH<input name="sshUser" autocomplete="off" required maxlength="64"></label>
         <label>Пароль SSH<input name="sshPassword" type="password" autocomplete="off" required maxlength="512"></label>
       </div>
-      <label>Отпечаток SSH-ключа Ed25519<input name="fingerprint" placeholder="SHA256:…" required maxlength="50" spellcheck="false"></label>
-      <small>Возьмите отпечаток в консоли провайдера VPS. Pilot сравнивает его перед входом.</small>
+      <small>При первом входе Pilot найдёт ключ VPS и попросит подтвердить его.</small>
       <div class="two-fields">
         <label>Логин администратора подписок<input name="username" autocomplete="off" required maxlength="48"></label>
         <label>Пароль администратора подписок<input name="password" type="password" autocomplete="off" required maxlength="128"></label>
@@ -1290,6 +1289,24 @@ function bindSubscriptionsPage() {
     busy = true;
     if (!quiet) status.textContent = action === "connect" ? "Подключаемся…" : "Выполняем…";
     try {
+      if (action === "connect" && data?.connection) {
+        const {host, port} = data.connection.ssh;
+        status.textContent = "Ищем SSH-ключ VPS…";
+        const key = await call("discover", {connection:{ssh:{host, port}}});
+        if (!current()) return;
+        if (!key.fingerprint) throw new Error("Pilot не получил ключ VPS");
+        if (!key.trusted && !window.confirm(
+          "Доверять VPS " + host + " (порт " + port + ")?\n\n" + key.fingerprint +
+          "\n\nЕсли провайдер показывает отпечаток Ed25519, сверьте его перед подтверждением."
+        )) {
+          status.textContent = "Подключение отменено";
+          return;
+        }
+        data.connection.fingerprint = key.fingerprint;
+        form.elements.sshPassword.value = "";
+        form.elements.password.value = "";
+        status.textContent = "Подключаемся…";
+      }
       const view = await call(action, data);
       if (!current()) return;
       show(view);
@@ -1329,10 +1346,8 @@ function bindSubscriptionsPage() {
     const fields = form.elements;
     const connection = {
       ssh: {host: fields.host.value.trim(), port: fields.port.value, user: fields.sshUser.value.trim(), password: fields.sshPassword.value},
-      fingerprint: fields.fingerprint.value.trim(), username: fields.username.value.trim(), password: fields.password.value,
+      username: fields.username.value.trim(), password: fields.password.value,
     };
-    fields.sshPassword.value = "";
-    fields.password.value = "";
     run("connect", {connection});
   };
   connect.onclick = () => run("connect");
@@ -2082,6 +2097,7 @@ let deviceData=null,deviceLoading=false,updatesData=null,updatesLoading=false,up
 let sourceUpdatesData=null,sourceUpdatesLoading=false,sourceUpdatesSerial=0;
 const lastSourceChecks=new Map(),sourceCheckErrors=new Map();
 const releaseNotes={
+ "0.2.0-beta.27":["Pilot сам находит отпечаток SSH-ключа VPS. При первом подключении подтвердите его в панели."],
  "0.2.0-beta.26":["Подписки VPS управляются из Pilot: сохранённое подключение, выдача ключей, блокировка, срок и лимиты","Для управления подписками обновите службу на VPS, сохранив её базу"],
  "0.2.0-beta.3":["Контрольный выпуск для KN-1811","Коробки, Geo Routing, исправления панели"],
  "0.2.0-beta.4":["DNS-тестер: системный резолвер, DoH, DoT и DoQ","Фильтры истории без удаления обучения","Темы Matrix, тёмная, светлая, Aero, Luna и свои цвета","Сведения о последних проверках обновлений; движок не менялся"],
@@ -2114,7 +2130,7 @@ document.addEventListener("toggle",e=>{
 },true);
 function releaseNotesHTML(version,scope="installed",defaultOpen=false){
  const key=scope+":"+String(version||"unknown");
- const notes=scope==="Codex"&&version!=="0.2.0-beta.26"?null:releaseNotes[version];
+ const notes=scope==="Codex"&&!["0.2.0-beta.26","0.2.0-beta.27"].includes(version)?null:releaseNotes[version];
  const open=releaseNotesOpen.has(key)?releaseNotesOpen.get(key):defaultOpen;
  return `<details class="release-notes" data-release-notes="${esc(key)}" ${open?"open":""}><summary>Что нового${version?" · "+esc(version):""}</summary>${Array.isArray(notes)?`<ul>${notes.map(note=>`<li>${esc(note)}</li>`).join("")}</ul><small>Локальное описание выпуска ChatGPT, не подтверждение источника установленного пакета.</small>`:"<p>Описание этого выпуска пока отсутствует в панели.</p>"}</details>`;
 }

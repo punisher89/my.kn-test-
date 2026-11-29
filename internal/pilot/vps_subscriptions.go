@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -38,12 +39,14 @@ type vpsCommand struct {
 }
 
 type vpsView struct {
-	Configured bool            `json:"configured"`
-	Connected  bool            `json:"connected"`
-	Host       string          `json:"host,omitempty"`
-	Server     string          `json:"server,omitempty"`
-	Entries    json.RawMessage `json:"entries,omitempty"`
-	Issued     json.RawMessage `json:"issued,omitempty"`
+	Configured  bool            `json:"configured"`
+	Connected   bool            `json:"connected"`
+	Host        string          `json:"host,omitempty"`
+	Fingerprint string          `json:"fingerprint,omitempty"`
+	Trusted     bool            `json:"trusted,omitempty"`
+	Server      string          `json:"server,omitempty"`
+	Entries     json.RawMessage `json:"entries,omitempty"`
+	Issued      json.RawMessage `json:"issued,omitempty"`
 }
 
 type vpsSubscriptions struct {
@@ -54,10 +57,21 @@ type vpsSubscriptions struct {
 
 var vpsSubscriptionID = regexp.MustCompile(`^[0-9a-f]{32}$`)
 
-func (c vpsConnection) validate() error {
-	host, err := netip.ParseAddr(c.SSH.Host)
+func vpsEndpoint(in sshPasswordRequest) (string, error) {
+	host, err := netip.ParseAddr(in.Host)
 	if err != nil || !host.IsGlobalUnicast() || host.Zone() != "" {
-		return errors.New("Укажите IPv4 или IPv6 VPS")
+		return "", errors.New("Укажите IPv4 или IPv6 VPS")
+	}
+	port, err := strconv.Atoi(in.Port)
+	if err != nil || port < 1 || port > 65535 || len(in.Port) > 5 {
+		return "", errors.New("Укажите корректный порт SSH")
+	}
+	return net.JoinHostPort(host.Unmap().String(), strconv.Itoa(port)), nil
+}
+
+func (c vpsConnection) validate() error {
+	if _, err := vpsEndpoint(c.SSH); err != nil {
+		return err
 	}
 	if err := validateSSHPassword(c.SSH); err != nil {
 		return err
@@ -92,8 +106,9 @@ func (m *Manager) loadVPSConnection() (vpsConnection, error) {
 	return c, c.validate()
 }
 
-func dialVPS(ctx context.Context, c vpsConnection) (*ssh.Client, error) {
-	address := net.JoinHostPort(c.SSH.Host, c.SSH.Port)
+var errVPSSSHHandshake = errors.New("SSH-вход не подтверждён. Проверьте параметры подключения к VPS")
+
+func openVPSSSH(ctx context.Context, address string, config *ssh.ClientConfig) (*ssh.Client, error) {
 	socket, err := (&net.Dialer{}).DialContext(ctx, "tcp", address)
 	if err != nil {
 		return nil, errors.New("VPS недоступен по указанному IP и порту SSH")
@@ -105,6 +120,40 @@ func dialVPS(ctx context.Context, c vpsConnection) (*ssh.Client, error) {
 	}
 	stop := context.AfterFunc(ctx, func() { socket.Close() })
 	defer stop()
+	conn, channels, requests, err := ssh.NewClientConn(socket, address, config)
+	if err != nil {
+		socket.Close()
+		return nil, errVPSSSHHandshake
+	}
+	return ssh.NewClient(conn, channels, requests), nil
+}
+
+func discoverVPSFingerprint(ctx context.Context, address string) (string, error) {
+	var fingerprint string
+	client, err := openVPSSSH(ctx, address, &ssh.ClientConfig{
+		HostKeyAlgorithms: []string{ssh.KeyAlgoED25519},
+		HostKeyCallback: func(_ string, _ net.Addr, key ssh.PublicKey) error {
+			fingerprint = ssh.FingerprintSHA256(key)
+			return errors.New("host key discovered; stop before authentication")
+		},
+	})
+	if client != nil {
+		client.Close()
+	}
+	if fingerprint != "" {
+		return fingerprint, nil
+	}
+	if errors.Is(err, errVPSSSHHandshake) {
+		return "", errors.New("VPS не предоставил SSH-ключ Ed25519. Проверьте IP, порт и настройки SSH")
+	}
+	return "", err
+}
+
+func dialVPS(ctx context.Context, c vpsConnection) (*ssh.Client, error) {
+	address, err := vpsEndpoint(c.SSH)
+	if err != nil {
+		return nil, err
+	}
 	var keyMismatch bool
 	config := &ssh.ClientConfig{
 		User:              c.SSH.User,
@@ -118,15 +167,11 @@ func dialVPS(ctx context.Context, c vpsConnection) (*ssh.Client, error) {
 			return nil
 		},
 	}
-	conn, channels, requests, err := ssh.NewClientConn(socket, address, config)
-	if err != nil {
-		socket.Close()
-		if keyMismatch {
-			return nil, errors.New("Отпечаток SSH-ключа VPS не совпадает")
-		}
-		return nil, errors.New("SSH-вход не подтверждён. Проверьте параметры подключения к VPS")
+	client, err := openVPSSSH(ctx, address, config)
+	if keyMismatch {
+		return nil, errors.New("Отпечаток SSH-ключа VPS не совпадает")
 	}
-	return ssh.NewClient(conn, channels, requests), nil
+	return client, err
 }
 
 type vpsRemoteError int
@@ -196,6 +241,30 @@ func (m *Manager) runVPS(parent context.Context, req vpsCommand) (vpsView, error
 		view.Connected, view.Server = false, ""
 		return view, nil
 	}
+	if req.Action == "discover" {
+		if req.Connection == nil {
+			return view, errors.New("Укажите IP и порт SSH вашего VPS")
+		}
+		address, err := vpsEndpoint(req.Connection.SSH)
+		if err != nil {
+			return view, err
+		}
+		ctx, cancel := context.WithTimeout(parent, 8*time.Second)
+		defer cancel()
+		fingerprint, err := discoverVPSFingerprint(ctx, address)
+		if err != nil {
+			return view, err
+		}
+		savedAddress, _ := vpsEndpoint(saved.SSH)
+		if readErr == nil && address == savedAddress {
+			if fingerprint != saved.Fingerprint {
+				return view, errors.New("Ключ сохранённого VPS изменился. Проверьте сервер у провайдера")
+			}
+			view.Trusted = true
+		}
+		view.Fingerprint = fingerprint
+		return view, nil
+	}
 	switch req.Action {
 	case "connect", "list", "issue":
 	case "revoke", "renew", "quota", "block", "unblock":
@@ -206,6 +275,13 @@ func (m *Manager) runVPS(parent context.Context, req vpsCommand) (vpsView, error
 		return view, errors.New("Неизвестная операция с подпиской VPS")
 	}
 	if req.Action == "connect" && req.Connection != nil {
+		if readErr == nil {
+			previous, _ := vpsEndpoint(saved.SSH)
+			next, _ := vpsEndpoint(req.Connection.SSH)
+			if previous == next && saved.Fingerprint != req.Connection.Fingerprint {
+				return view, errors.New("Отпечаток SSH-ключа сохранённого VPS не совпадает")
+			}
+		}
 		saved, readErr = *req.Connection, req.Connection.validate()
 	}
 	if readErr != nil {
