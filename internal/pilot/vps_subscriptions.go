@@ -230,6 +230,13 @@ func (m *Manager) runVPS(parent context.Context, req vpsCommand) (vpsView, error
 	defer vps.mu.Unlock()
 	saved, readErr := m.loadVPSConnection()
 	view := vpsView{Configured: readErr == nil, Connected: vps.token != "", Host: saved.SSH.Host, Server: vps.server}
+	clearSession := func() {
+		vps.token, vps.server = "", ""
+		view.Connected, view.Server = false, ""
+	}
+	if readErr != nil {
+		clearSession()
+	}
 	if req.Action == "status" {
 		if readErr != nil && !os.IsNotExist(readErr) {
 			return view, readErr
@@ -258,6 +265,7 @@ func (m *Manager) runVPS(parent context.Context, req vpsCommand) (vpsView, error
 		savedAddress, _ := vpsEndpoint(saved.SSH)
 		if readErr == nil && address == savedAddress {
 			if fingerprint != saved.Fingerprint {
+				clearSession()
 				return view, errors.New("Ключ сохранённого VPS изменился. Проверьте сервер у провайдера")
 			}
 			view.Trusted = true
@@ -273,6 +281,10 @@ func (m *Manager) runVPS(parent context.Context, req vpsCommand) (vpsView, error
 		}
 	default:
 		return view, errors.New("Неизвестная операция с подпиской VPS")
+	}
+	if req.Action == "connect" {
+		// A failed reconnect must never leave the old portal session usable.
+		clearSession()
 	}
 	if req.Action == "connect" && req.Connection != nil {
 		if readErr == nil {
@@ -298,9 +310,7 @@ func (m *Manager) runVPS(parent context.Context, req vpsCommand) (vpsView, error
 	defer cancel()
 	peer, err := dialVPS(ctx, saved)
 	if err != nil {
-		if req.Connection == nil {
-			vps.token, vps.server = "", ""
-		}
+		clearSession()
 		return view, err
 	}
 	defer peer.Close()
@@ -317,8 +327,8 @@ func (m *Manager) runVPS(parent context.Context, req vpsCommand) (vpsView, error
 		result, err := vpsRequest(ctx, client, method, path, token, payload)
 		var remote vpsRemoteError
 		if err != nil && token == vps.token && (!errors.As(err, &remote) || remote == 401 || remote == 403 || remote >= 500) {
-			vps.token, vps.server = "", ""
-		}
+			clearSession()
+	}
 		return result, err
 	}
 

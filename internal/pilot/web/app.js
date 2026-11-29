@@ -1282,7 +1282,23 @@ function bindSubscriptionsPage() {
     status.textContent = connected ? "Подключено · " + (view.server || view.host) :
       configured ? "Подключение сохранено" : "Укажите данные VPS";
     if (view.entries) renderRows(view.entries);
-    if (!connected) hideKey();
+    if (!connected) { hideKey(); renderRows([]); }
+  }
+  async function refreshAfterError(message) {
+    try {
+      const state = await call("status");
+      if (!current()) return;
+      show(state);
+    } catch (_) {
+      if (!current()) return;
+      connected = false;
+      users.hidden = true;
+      disconnect.hidden = true;
+      connect.hidden = !configured;
+      hideKey();
+      renderRows([]);
+    }
+    status.textContent = message;
   }
   async function run(action, data, quiet = false) {
     if (busy) return;
@@ -1321,22 +1337,20 @@ function bindSubscriptionsPage() {
           const updated = await call("list");
           if (current()) show(updated);
         } catch (error) {
-          if (current()) status.textContent = "Изменения сохранены. Список не обновился: " + error.message;
+          if (current()) await refreshAfterError("Изменения сохранены. Список не обновился: " + error.message);
         }
       }
     } catch (error) {
       if (!current()) return;
-      status.textContent = error.message;
-      connect.hidden = !configured;
-      edit.hidden = !configured;
-      if (action === "list") {
-        connected = false;
-        users.hidden = true;
-        disconnect.hidden = true;
-        hideKey();
-      }
-      if (action === "status") form.hidden = false;
+      await refreshAfterError(error.message);
+      if (current() && (action === "status" || data?.connection)) form.hidden = false;
     } finally {
+      if (data?.connection) {
+        form.elements.sshPassword.value = "";
+        form.elements.password.value = "";
+        data.connection.ssh.password = "";
+        data.connection.password = "";
+      }
       busy = false;
     }
   }
@@ -2097,6 +2111,7 @@ let deviceData=null,deviceLoading=false,updatesData=null,updatesLoading=false,up
 let sourceUpdatesData=null,sourceUpdatesLoading=false,sourceUpdatesSerial=0;
 const lastSourceChecks=new Map(),sourceCheckErrors=new Map();
 const releaseNotes={
+ "0.2.0-beta.28":["Сброс сессии VPS при смене SSH-ключа и неудачном повторном входе","Панель синхронизирует состояние подключения после ошибки"],
  "0.2.0-beta.27":["Pilot сам находит отпечаток SSH-ключа VPS. При первом подключении подтвердите его в панели."],
  "0.2.0-beta.26":["Подписки VPS управляются из Pilot: сохранённое подключение, выдача ключей, блокировка, срок и лимиты","Для управления подписками обновите службу на VPS, сохранив её базу"],
  "0.2.0-beta.3":["Контрольный выпуск для KN-1811","Коробки, Geo Routing, исправления панели"],
@@ -2130,9 +2145,10 @@ document.addEventListener("toggle",e=>{
 },true);
 function releaseNotesHTML(version,scope="installed",defaultOpen=false){
  const key=scope+":"+String(version||"unknown");
- const notes=scope==="Codex"&&!["0.2.0-beta.26","0.2.0-beta.27"].includes(version)?null:releaseNotes[version];
+ const codexVersions=["0.2.0-beta.26","0.2.0-beta.27"];
+ const notes=(scope==="Codex"&&!codexVersions.includes(version))||(scope==="ChatGPT"&&codexVersions.includes(version))?null:releaseNotes[version];
  const open=releaseNotesOpen.has(key)?releaseNotesOpen.get(key):defaultOpen;
- return `<details class="release-notes" data-release-notes="${esc(key)}" ${open?"open":""}><summary>Что нового${version?" · "+esc(version):""}</summary>${Array.isArray(notes)?`<ul>${notes.map(note=>`<li>${esc(note)}</li>`).join("")}</ul><small>Локальное описание выпуска ChatGPT, не подтверждение источника установленного пакета.</small>`:"<p>Описание этого выпуска пока отсутствует в панели.</p>"}</details>`;
+ return `<details class="release-notes" data-release-notes="${esc(key)}" ${open?"open":""}><summary>Что нового${version?" · "+esc(version):""}</summary>${Array.isArray(notes)?`<ul>${notes.map(note=>`<li>${esc(note)}</li>`).join("")}</ul><small>Локальное описание выпуска, не подтверждение источника установленного пакета.</small>`:"<p>Описание этого выпуска пока отсутствует в панели.</p>"}</details>`;
 }
 const prettyBytes=n=>n==null?"недоступно":n>=1048576?(n/1048576).toFixed(1)+" МиБ":n>=1024?(n/1024).toFixed(1)+" КиБ":Math.round(n)+" Б";
 function devicePage(){return heading("Роутер","Данные устройства, на котором запущен Pilot. Недоступные датчики не заменяются примерными значениями.")+`<p class="panel-address">Адрес этой панели · <a href="#overview">${esc(location.origin)}</a></p><div id="device-data">Загрузка…</div><section class="panel"><h2>Проверка среды Keenetic / Entware</h2><p class="subtle">Пассивная проверка по идеям MY.KN. Никакие службы, правила NFQUEUE и подключённые носители не изменяются.</p><div id="preflight-data">Загрузка…</div></section>`+dnsProbePanel();}

@@ -84,13 +84,15 @@ func TestVPSSubscriptionsThroughPinnedSSH(t *testing.T) {
 		return nil, nil
 	}}
 	config.AddHostKey(signer)
+	var activeConfig atomic.Pointer[ssh.ServerConfig]
+	activeConfig.Store(config)
 	go func() {
 		for {
 			raw, err := listener.Accept()
 			if err != nil {
 				return
 			}
-			go serveVPSTestSSH(raw, config, portal.Listener.Addr().String())
+			go serveVPSTestSSH(raw, activeConfig.Load(), portal.Listener.Addr().String())
 		}
 	}()
 
@@ -124,6 +126,13 @@ func TestVPSSubscriptionsThroughPinnedSSH(t *testing.T) {
 	if _, err := m.runVPS(ctx, vpsCommand{Action: "connect", Connection: &wrong}); err == nil || passwordAttempts.Load() != 1 {
 		t.Fatalf("attempt allowed to replace saved fingerprint: %v", err)
 	}
+	if state, err := m.runVPS(ctx, vpsCommand{Action: "status"}); err != nil || state.Connected {
+		t.Fatalf("rejected reconnect left a session active: %+v, %v", state, err)
+	}
+	view, err = m.runVPS(ctx, vpsCommand{Action: "connect"})
+	if err != nil || !view.Connected {
+		t.Fatalf("reconnect with the saved key failed: %+v, %v", view, err)
+	}
 	if info, err := os.Stat(filepath.Join(filepath.Dir(configPath), "vps-subscriptions.json")); err != nil || info.Mode().Perm() != 0600 {
 		t.Fatalf("connection was not saved privately: %v", err)
 	}
@@ -141,6 +150,43 @@ func TestVPSSubscriptionsThroughPinnedSSH(t *testing.T) {
 	view, err = m.runVPS(ctx, vpsCommand{Action: "connect"})
 	if err != nil || !view.Connected {
 		t.Fatalf("saved connection could not be opened: %+v, %v", view, err)
+	}
+	_, rotatedKey, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rotatedSigner, err := ssh.NewSignerFromKey(rotatedKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rotated := &ssh.ServerConfig{PasswordCallback: config.PasswordCallback}
+	rotated.AddHostKey(rotatedSigner)
+	activeConfig.Store(rotated)
+	before := passwordAttempts.Load()
+	if _, err := m.runVPS(ctx, discovery); err == nil {
+		t.Fatal("changed server key accepted during discovery")
+	}
+	if state, err := m.runVPS(ctx, vpsCommand{Action: "status"}); err != nil || state.Connected {
+		t.Fatalf("changed key did not clear session: %+v, %v", state, err)
+	}
+	if _, err := m.runVPS(ctx, vpsCommand{Action: "connect"}); err == nil || passwordAttempts.Load() != before {
+		t.Fatalf("changed key allowed authentication: %v", err)
+	}
+	persisted, err := m.loadVPSConnection()
+	if err != nil || persisted.Fingerprint != settings.Fingerprint {
+		t.Fatalf("saved key was changed: %v", err)
+	}
+	activeConfig.Store(config)
+	if _, err := m.runVPS(ctx, vpsCommand{Action: "connect"}); err != nil {
+		t.Fatal(err)
+	}
+	activeConfig.Store(rotated)
+	before = passwordAttempts.Load()
+	if _, err := m.runVPS(ctx, vpsCommand{Action: "list"}); err == nil || passwordAttempts.Load() != before {
+		t.Fatalf("operation allowed authentication with changed key: %v", err)
+	}
+	if state, err := m.runVPS(ctx, vpsCommand{Action: "status"}); err != nil || state.Connected {
+		t.Fatalf("operation left a stale session: %+v, %v", state, err)
 	}
 }
 
