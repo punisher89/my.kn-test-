@@ -18,10 +18,11 @@ PIDFILE=$PREFIX/var/run/keenetic-pilot.pid
 LOGFILE=$PREFIX/var/log/keenetic-pilot.log
 
 running() {
-    [ -f "$PIDFILE" ] || return 1
-    PID=$(cat "$PIDFILE")
-    case "$PID" in ''|*[!0-9]*) return 1;; esac
-    [ "$(readlink "/proc/$PID/exe" 2>/dev/null || true)" = "$BIN" ] && kill -0 "$PID" 2>/dev/null
+    PID=$(cat "$PIDFILE" 2>/dev/null) || return 1
+    case "$PID" in ''|0*|*[!0-9]*) return 1;; esac
+    # Entware can be reached through a symlink. Match the actual executable
+    # inode rather than the spelling of the path reported by /proc.
+    [ "/proc/$PID/exe" -ef "$BIN" ] && kill -0 "$PID" 2>/dev/null
 }
 start() {
     if running; then echo "Keenetic Pilot already running (PID $PID)"; return 0; fi

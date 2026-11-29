@@ -2111,6 +2111,7 @@ let deviceData=null,deviceLoading=false,updatesData=null,updatesLoading=false,up
 let sourceUpdatesData=null,sourceUpdatesLoading=false,sourceUpdatesSerial=0;
 const lastSourceChecks=new Map(),sourceCheckErrors=new Map();
 const releaseNotes={
+ "0.2.0-beta.29":["Исправлена остановка прежнего контроллера при обновлении Entware","Проверка фактического файла процесса и отказ до замены файлов при неподтверждённом PID"],
  "0.2.0-beta.28":["Сброс сессии VPS при смене SSH-ключа и неудачном повторном входе","Панель синхронизирует состояние подключения после ошибки"],
  "0.2.0-beta.27":["Pilot сам находит отпечаток SSH-ключа VPS. При первом подключении подтвердите его в панели."],
  "0.2.0-beta.26":["Подписки VPS управляются из Pilot: сохранённое подключение, выдача ключей, блокировка, срок и лимиты","Для управления подписками обновите службу на VPS, сохранив её базу"],

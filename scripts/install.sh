@@ -69,12 +69,15 @@ connectivity_count() {
     printf '%s\n' "$COUNT"
 }
 BACKUP=$PREFIX/keenetic-pilot.backup.$(date +%s).$$
+service() {
+    PILOT_PREFIX="$PREFIX" sh "$STAGE/service" "$1"
+}
 cleanup() {
     RESULT=$?
     trap - EXIT HUP INT TERM
     if [ "$RESULT" != 0 ]; then echo "Installation failed during $INSTALL_STEP (exit $RESULT)" >&2; fi
     if [ "$RESULT" != 0 ] && [ "$SWAPPED" = 1 ]; then
-        if [ -x "$INIT" ]; then "$INIT" stop || true; fi
+        service stop || true
         rm -rf "$APP"
         if [ "$HAD_APP" = 1 ]; then mv "$BACKUP" "$APP"; fi
         for NAME in init hook; do
@@ -83,11 +86,12 @@ cleanup() {
         done
         if [ -f "$STAGE/old-config" ]; then cp "$STAGE/old-config" "$CONFIG_DIR/config.json"; fi
     fi
-    if [ "$RESULT" != 0 ] && [ "$OLD_STOPPED" = 1 ] && [ -x "$INIT" ]; then "$INIT" start || true; fi
+    if [ "$RESULT" != 0 ] && [ "$OLD_STOPPED" = 1 ]; then service start || true; fi
     rm -rf "$STAGE"
     exit "$RESULT"
 }
 trap cleanup EXIT HUP INT TERM
+cp "$BASE/packaging/S98keenetic-pilot" "$STAGE/service"
 cp -R "$BASE" "$STAGE/app"
 chmod 0755 "$STAGE/app"
 # Copy/extraction under umask 077 may remove traversal from new directories.
@@ -117,11 +121,21 @@ INSTALL_STEP=engine-check
 [ ! -f "$INIT" ] || cp "$INIT" "$STAGE/old-init"
 [ ! -f "$HOOK" ] || cp "$HOOK" "$STAGE/old-hook"
 INSTALL_STEP=connectivity-baseline
-if [ "$PREFIX" = /opt ] && [ "$START" = 1 ] && [ -d "$APP" ] && [ -x "$INIT" ] && command -v curl >/dev/null && "$INIT" status >/dev/null 2>&1; then
+if [ "$PREFIX" = /opt ] && [ "$START" = 1 ] && [ -d "$APP" ] && command -v curl >/dev/null && service status >/dev/null 2>&1; then
     if [ "$(connectivity_count)" = 2 ]; then BASELINE_OK=1; else echo "Connectivity baseline incomplete; network rollback guard skipped." >&2; fi
 fi
 INSTALL_STEP=service-stop
-if [ -x "$INIT" ] && "$INIT" status >/dev/null 2>&1; then "$INIT" stop; OLD_STOPPED=1; fi
+if [ -x "$APP/bin/pilot" ] && [ -f "$CONFIG_DIR/config.json" ]; then
+    if service status >/dev/null 2>&1; then OLD_RUNNING=1; else OLD_RUNNING=0; fi
+    # The previously installed script can misidentify the current process.
+    # Use the verified service logic and abort if ownership is uncertain.
+    service stop
+    OLD_STOPPED=$OLD_RUNNING
+    if "$APP/bin/pilot" --config "$CONFIG_DIR/config.json" --health >/dev/null 2>&1; then
+        echo "Pilot still responds after service stop; application unchanged" >&2
+        exit 1
+    fi
+fi
 INSTALL_STEP=application-swap
 if [ -d "$APP" ]; then mv "$APP" "$BACKUP"; HAD_APP=1; SWAPPED=1; fi
 mv "$STAGE/app" "$APP"
