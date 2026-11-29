@@ -40,7 +40,13 @@ recover_running() {
         if [ "$FD" -ef "$LOCK" ]; then FOUND=1; break; fi
     done
     [ "$FOUND" = 1 ] || return 1
-    [ "/proc/$PID/exe" -ef "$BIN" ] || return 1
+    # A previous failed upgrade may have unlinked the running executable.
+    # Require the exact managed executable path plus the verified lock owner.
+    if [ ! "/proc/$PID/exe" -ef "$BIN" ]; then
+        EXE=$(readlink "/proc/$PID/exe" 2>/dev/null) || return 1
+        REAL_BIN=$(readlink -f "$BIN" 2>/dev/null) || return 1
+        case "$EXE" in "$BIN (deleted)"|"$REAL_BIN (deleted)") ;; *) return 1;; esac
+    fi
     kill -0 "$PID" 2>/dev/null || return 1
     "$BIN" --config "$CONFIG" --health >/dev/null 2>&1 || return 1
     echo "Recovered Pilot controller PID $PID"
@@ -79,9 +85,11 @@ stop() {
         rm -f "$PIDFILE"; return 0
     fi
     STOP_PID=$PID
+    STOP_START=$(awk '{print $22}' "/proc/$STOP_PID/stat" 2>/dev/null) || return 1
+    [ -n "$STOP_START" ] || return 1
     kill -TERM "$STOP_PID"
     for ATTEMPT in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30; do
-        if ! kill -0 "$STOP_PID" 2>/dev/null || [ ! "/proc/$STOP_PID/exe" -ef "$BIN" ]; then rm -f "$PIDFILE"; echo "Keenetic Pilot stopped"; return 0; fi
+        if ! kill -0 "$STOP_PID" 2>/dev/null || [ "$(awk '{print $22}' "/proc/$STOP_PID/stat" 2>/dev/null || true)" != "$STOP_START" ]; then rm -f "$PIDFILE"; echo "Keenetic Pilot stopped"; return 0; fi
         if [ "$(awk '{print $3}' "/proc/$STOP_PID/stat" 2>/dev/null || true)" = Z ]; then rm -f "$PIDFILE"; echo "Keenetic Pilot stopped"; return 0; fi
         sleep 1
     done

@@ -2111,6 +2111,7 @@ let deviceData=null,deviceLoading=false,updatesData=null,updatesLoading=false,up
 let sourceUpdatesData=null,sourceUpdatesLoading=false,sourceUpdatesSerial=0;
 const lastSourceChecks=new Map(),sourceCheckErrors=new Map();
 const releaseNotes={
+ "0.2.0-beta.32":["Исправлено обновление после замены работающего бинарника Pilot (deleted)"],
  "0.2.0-beta.31":["Восстановление управления контроллером при потерянном PID-файле перед обновлением"],
  "0.2.0-beta.29":["Исправлена остановка прежнего контроллера при обновлении Entware","Проверка фактического файла процесса и отказ до замены файлов при неподтверждённом PID"],
  "0.2.0-beta.28":["Сброс сессии VPS при смене SSH-ключа и неудачном повторном входе","Панель синхронизирует состояние подключения после ошибки"],

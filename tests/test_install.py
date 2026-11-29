@@ -319,6 +319,19 @@ class Installation(unittest.TestCase):
         self.assertEqual(self.config.read_bytes(), config)
         self.run_cmd([self.init, "status"], env=env)
 
+    def test_update_recovers_deleted_running_executable(self):
+        pidfile = self.prefix / "var/run/keenetic-pilot.pid"
+        old_pid = pidfile.read_text().strip()
+        config = self.config.read_bytes()
+        replacement = self.binary.with_name("pilot-replacement")
+        shutil.copy2(self.binary, replacement)
+        os.replace(replacement, self.binary)
+        self.assertTrue(os.readlink(f"/proc/{old_pid}/exe").endswith(" (deleted)"))
+        self.install()
+        self.assertNotEqual(pidfile.read_text().strip(), old_pid)
+        self.assertEqual(config, self.config.read_bytes())
+        self.assertEqual(self.health()["mode"], "router")
+
     def test_update_recovers_missing_pidfile(self):
         pidfile = self.prefix / "var/run/keenetic-pilot.pid"
         old_pid = pidfile.read_text()
