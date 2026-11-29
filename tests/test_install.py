@@ -300,6 +300,38 @@ class Installation(unittest.TestCase):
         self.assertEqual(self.health()["mode"], "router")
         self.assertFalse(list(self.prefix.glob("keenetic-pilot.backup.*")))
 
+    def test_update_stops_pilot_through_symlink_with_legacy_init_script(self):
+        alias = self.base / "entware-alias"
+        alias.symlink_to(self.prefix, target_is_directory=True)
+        # Reproduce the old init script's literal comparison against /proc.
+        init = self.init.read_text()
+        old_check = '[ "$(readlink "/proc/$PID/exe" 2>/dev/null || true)" = "$BIN" ]'
+        self.assertIn('[ "/proc/$PID/exe" -ef "$BIN" ]', init)
+        self.init.write_text(init.replace('[ "/proc/$PID/exe" -ef "$BIN" ]', old_check))
+        env = {**self.env, "PILOT_PREFIX": str(alias)}
+        self.assertNotEqual(self.run_cmd([self.init, "status"], ok=False, env=env).returncode, 0)
+        self.assertEqual(self.health()["mode"], "router")
+        pidfile = self.prefix / "var/run/keenetic-pilot.pid"
+        old_pid = pidfile.read_text()
+        config = self.config.read_bytes()
+        self.run_cmd(["sh", self.package_dir / "scripts/install.sh", "--prefix", alias], env=env)
+        self.assertNotEqual(pidfile.read_text(), old_pid)
+        self.assertEqual(self.config.read_bytes(), config)
+        self.run_cmd([self.init, "status"], env=env)
+
+    def test_update_keeps_running_pilot_if_pidfile_does_not_match(self):
+        pidfile = self.prefix / "var/run/keenetic-pilot.pid"
+        old_pid = pidfile.read_text()
+        try:
+            pidfile.write_text("1\n")
+            result = self.install(ok=False)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("Installation failed during service-stop", result.stderr)
+            self.assertFalse(list(self.prefix.glob("keenetic-pilot.backup.*")))
+            self.assertEqual(self.health()["mode"], "router")
+        finally:
+            pidfile.write_text(old_pid)
+
     def test_real_panel_password_login_update_and_restart(self):
         jar = http.cookiejar.CookieJar()
         browser = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
