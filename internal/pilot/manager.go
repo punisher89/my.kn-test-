@@ -49,6 +49,7 @@ type Snapshot struct {
 	Strategies      []Strategy              `json:"strategies"`
 }
 type Manager struct {
+	vps vpsSubscriptions
 	externalDoqd sync.Mutex
 	dnsRelay dnsRelayService
 	apps routerAppCenter

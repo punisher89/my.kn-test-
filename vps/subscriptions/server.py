@@ -158,6 +158,13 @@ class Store:
             (identifier,)))
 
     def moderate(self, identifier, action, data):
+        if action == "renew":
+            days = data.get("days")
+            if type(days) is not int or not 1 <= days <= 365:
+                raise ValueError("Срок должен составлять от 1 до 365 дней")
+            expires = int(time.time()) + days * 86400
+            return bool(self.query("UPDATE subscriptions SET expires=? WHERE id=? AND revoked=0 RETURNING id",
+                                   (expires, identifier)))
         if action == "quota":
             self.validate_quota(data.get("quota"))
             return bool(self.query("UPDATE subscriptions SET quota=? WHERE id=? RETURNING id",
@@ -345,7 +352,7 @@ class Portal(BaseHTTPRequestHandler):
                 if not isinstance(username, str) or not USERNAME.fullmatch(username) or not isinstance(password, str) or not 1 <= len(password) <= 128:
                     raise RequestError(400, "Укажите логин и пароль")
                 return self.respond(200, {"token": self.server.start_admin_session(username, password)})
-            match = re.fullmatch(r"/api/subscriptions/([0-9a-f]{32})/(block|unblock|quota|warn)", self.path)
+            match = re.fullmatch(r"/api/subscriptions/([0-9a-f]{32})/(block|unblock|quota|warn|renew)", self.path)
             if match:
                 self.credentials(admin=True)
                 data = json.loads(self.body("application/json", 4096))

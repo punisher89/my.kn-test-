@@ -96,6 +96,22 @@ func Handler(m *Manager, token string, authOptions ...*Auth) http.Handler {
 		}
 		jsonReply(w, code, map[string]string{"error": err.Error()})
 	}
+	api("POST /api/vps/subscriptions", func(w http.ResponseWriter, r *http.Request) {
+		if !sshSecretTransport(r) {
+			jsonReply(w, http.StatusForbidden, map[string]string{"error": "Для управления VPS откройте HTTPS-панель Pilot"})
+			return
+		}
+		var command vpsCommand
+		if !read(w, r, &command) {
+			return
+		}
+		view, err := m.runVPS(r.Context(), command)
+		if err != nil {
+			replyError(w, err)
+			return
+		}
+		jsonReply(w, http.StatusOK, view)
+	})
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		jsonReply(w, 200, map[string]string{"status": "ok", "version": Version, "mode": m.backend.Kind()})
 	})

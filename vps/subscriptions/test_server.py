@@ -118,6 +118,15 @@ class SubscriptionTest(unittest.TestCase):
         self.assertEqual(self.request("POST", "/api/admin/session",
                                       payload={"username": "owner", "password": "test"})[0], 429)
 
+    def test_renew_keeps_subscriber_key(self):
+        key = self.issue("guest")
+        _, rows = self.request("GET", "/api/subscriptions", self.password)
+        path = "/api/subscriptions/" + rows[0]["id"] + "/renew"
+        self.assertEqual(self.request("POST", path, self.password, {"days": 30})[0], 204)
+        _, access = self.request("GET", "/api/access", key)
+        self.assertGreater(access["expires"], rows[0]["expires"])
+        self.assertEqual(self.request("POST", path, key, {"days": 30})[0], 403)
+
     def test_rotation_expiry_and_invalid_query(self):
         first = self.issue("alice")
         second = self.issue("alice")

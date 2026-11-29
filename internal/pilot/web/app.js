@@ -1186,44 +1186,201 @@ function bindRouterApps() {
 }
 
 function subscriptionsPage() {
-  return heading("Подписки VPS", "Вход и управление доступом к защищённому DNS через VPS.") +
-    `<form id="vps-portal-form" class="panel">
-      <label for="vps-portal-address">Адрес панели VPS</label>
-      <input id="vps-portal-address" type="text" required placeholder="IP VPS или HTTPS-адрес" autocomplete="off" spellcheck="false">
-      <button type="submit" value="admin">Открыть админку VPS</button>
-      <button type="submit" value="subscriber">Вход участника</button>
-      <p>В админке доступны логин и пароль портала или ключ администратора. Без домена и TLS-сертификата откройте SSH-туннель с компьютера и введите его локальный адрес, например <code>http://127.0.0.1:8089</code>.</p>
-      <button id="vps-portal-forget" type="button">Забыть адрес</button>
-      <p id="vps-portal-error" role="status"></p>
-    </form>`;
+  const title = heading("Подписки VPS", "Управление доступом к защищённому DNS.");
+  const loopback = ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname);
+  if (location.protocol !== "https:" && !loopback) {
+    const url = new URL(location.href);
+    url.protocol = "https:";
+    url.port = "9443";
+    return title + `<p class="panel"><a href="${esc(url.href)}">Открыть защищённую панель Pilot</a></p>`;
+  }
+  return title + `<section class="panel">
+    <p id="vps-status" role="status">Проверяем настройки подключения…</p>
+    <div class="form-actions">
+      <button id="vps-connect" type="button" class="primary" hidden>Подключить</button>
+      <button id="vps-disconnect" type="button" hidden>Отключить</button>
+      <button id="vps-edit" type="button" hidden>Изменить подключение</button>
+    </div>
+    <form id="vps-connection" hidden>
+      <div class="two-fields">
+        <label>IP VPS<input name="host" required maxlength="45" spellcheck="false"></label>
+        <label>Порт SSH<input name="port" type="number" min="1" max="65535" value="22" required></label>
+        <label>Логин SSH<input name="sshUser" autocomplete="off" required maxlength="64"></label>
+        <label>Пароль SSH<input name="sshPassword" type="password" autocomplete="off" required maxlength="512"></label>
+      </div>
+      <label>Отпечаток SSH-ключа Ed25519<input name="fingerprint" placeholder="SHA256:…" required maxlength="50" spellcheck="false"></label>
+      <small>Возьмите отпечаток в консоли провайдера VPS. Pilot сравнивает его перед входом.</small>
+      <div class="two-fields">
+        <label>Логин администратора подписок<input name="username" autocomplete="off" required maxlength="48"></label>
+        <label>Пароль администратора подписок<input name="password" type="password" autocomplete="off" required maxlength="128"></label>
+      </div>
+      <button type="submit" class="primary">Сохранить и подключить</button>
+    </form>
+  </section><section id="vps-users" class="panel" hidden>
+    <div class="panel-head"><h2>Пользователи</h2><button id="vps-refresh" type="button">Обновить</button></div>
+    <form id="vps-issue">
+      <div class="settings-grid">
+        <label>Название ключа<input name="label" required maxlength="48"></label>
+        <label>Дней доступа<input name="days" type="number" min="1" max="365" value="30" required></label>
+        <label>DNS-запросов в сутки<input name="quota" type="number" min="0" max="1000000" value="0" required></label>
+      </div>
+      <button type="submit">Выдать ключ</button>
+      <small>Лимит 0 означает без ограничений.</small>
+    </form>
+    <label id="vps-issued" hidden>Новый ключ
+      <input readonly id="vps-key" autocomplete="off" spellcheck="false">
+      <button id="vps-hide-key" type="button">Скрыть ключ</button>
+    </label>
+    <div class="table-scroll">
+      <table class="probe-table">
+        <thead><tr><th>Пользователь</th><th>Доступ</th><th>DNS сегодня</th><th>Последний запрос</th><th>Действия</th></tr></thead>
+        <tbody id="vps-entries"></tbody>
+      </table>
+    </div>
+  </section>`;
 }
 
 function bindSubscriptionsPage() {
-  const form = $("#vps-portal-form");
-  const address = $("#vps-portal-address");
-  const message = $("#vps-portal-error");
-  const storageKey = "pilot-subscription-origin";
-  try { address.value = localStorage.getItem(storageKey) || ""; } catch {}
-  form.onsubmit = (event) => {
-    event.preventDefault();
-    let url;
-    const input = address.value.trim();
-    try { url = new URL(/^[\d.]+(?::\d+)?$/.test(input) ? "https://" + input : input); } catch {}
-    const localTunnel = url?.protocol === "http:" && url.hostname === "127.0.0.1" && url.port;
-    if (!url || (url.protocol !== "https:" && !localTunnel) || url.username || url.password ||
-        url.pathname !== "/" || url.search || url.hash) {
-      message.textContent = "Укажите IP VPS, HTTPS-адрес или локальный адрес SSH-туннеля. Логин, пароль и путь в адресе не нужны.";
-      return;
+  const form = $("#vps-connection");
+  if (!form) return;
+  const status = $("#vps-status");
+  const connect = $("#vps-connect");
+  const disconnect = $("#vps-disconnect");
+  const edit = $("#vps-edit");
+  const users = $("#vps-users");
+  const issue = $("#vps-issue");
+  const entries = $("#vps-entries");
+  const session = panelSession;
+  const current = () => form.isConnected && signedIn && session === panelSession;
+  const call = (action, data) => api("vps/subscriptions", "POST", {action, ...data});
+  let configured = false, connected = false, busy = false, rows = [];
+  const date = time => time ? new Date(time * 1000).toLocaleString("ru-RU") : "—";
+  const hideKey = () => {
+    $("#vps-key").value = "";
+    $("#vps-issued").hidden = true;
+  };
+  function renderRows(items) {
+    rows = items;
+    const labels = {renew:"Изменить срок", quota:"Изменить лимит", block:"Заблокировать", unblock:"Разблокировать", revoke:"Отозвать"};
+    entries.innerHTML = rows.map(row => {
+      const state = row.revoked ? "Отозван" : row.blocked ? "Заблокирован" :
+        row.expires <= Date.now() / 1000 ? "Истёк" : "Действует до " + date(row.expires);
+      const actions = row.revoked ? [] : ["renew", "quota", row.blocked ? "unblock" : "block", "revoke"];
+      return `<tr><td>${esc(row.label)}</td><td>${esc(state)}</td><td>${esc(row.usage_today)}${row.quota ? " из " + esc(row.quota) : ""}</td>
+        <td>${esc(date(row.last_seen))}</td><td><div class="form-actions">${actions.map(action =>
+          `<button type="button" data-vps-action="${action}" data-vps-id="${esc(row.id)}">${labels[action]}</button>`).join("")}</div></td></tr>`;
+    }).join("") || '<tr><td colspan="5">Ключей пока нет.</td></tr>';
+  }
+  function show(view) {
+    configured = view.configured;
+    connected = view.connected;
+    if (view.host) form.elements.host.value = view.host;
+    connect.hidden = !configured || connected;
+    disconnect.hidden = !connected;
+    edit.hidden = !configured;
+    form.hidden = configured;
+    users.hidden = !connected;
+    status.textContent = connected ? "Подключено · " + (view.server || view.host) :
+      configured ? "Подключение сохранено" : "Укажите данные VPS";
+    if (view.entries) renderRows(view.entries);
+    if (!connected) hideKey();
+  }
+  async function run(action, data, quiet = false) {
+    if (busy) return;
+    busy = true;
+    if (!quiet) status.textContent = action === "connect" ? "Подключаемся…" : "Выполняем…";
+    try {
+      const view = await call(action, data);
+      if (!current()) return;
+      show(view);
+      if (view.issued) {
+        $("#vps-key").value = view.issued.key;
+        $("#vps-issued").hidden = false;
+        issue.elements.label.value = "";
+      }
+      if (["issue", "renew", "quota", "block", "unblock", "revoke"].includes(action)) {
+        status.textContent = "Изменения сохранены. Обновляем список…";
+        try {
+          const updated = await call("list");
+          if (current()) show(updated);
+        } catch (error) {
+          if (current()) status.textContent = "Изменения сохранены. Список не обновился: " + error.message;
+        }
+      }
+    } catch (error) {
+      if (!current()) return;
+      status.textContent = error.message;
+      connect.hidden = !configured;
+      edit.hidden = !configured;
+      if (action === "list") {
+        connected = false;
+        users.hidden = true;
+        disconnect.hidden = true;
+        hideKey();
+      }
+      if (action === "status") form.hidden = false;
+    } finally {
+      busy = false;
     }
-    try { localStorage.setItem(storageKey, url.origin); } catch {}
-    window.open(url.origin + (event.submitter?.value === "subscriber" ? "/" : "/admin"), "_blank", "noopener,noreferrer");
+  }
+  form.onsubmit = event => {
+    event.preventDefault();
+    if (busy) return;
+    const fields = form.elements;
+    const connection = {
+      ssh: {host: fields.host.value.trim(), port: fields.port.value, user: fields.sshUser.value.trim(), password: fields.sshPassword.value},
+      fingerprint: fields.fingerprint.value.trim(), username: fields.username.value.trim(), password: fields.password.value,
+    };
+    fields.sshPassword.value = "";
+    fields.password.value = "";
+    run("connect", {connection});
   };
-  $("#vps-portal-forget").onclick = () => {
-    try { localStorage.removeItem(storageKey); } catch {}
-    address.value = "";
-    message.textContent = "";
-    address.focus();
+  connect.onclick = () => run("connect");
+  disconnect.onclick = () => run("disconnect");
+  edit.onclick = () => { if (!busy) { form.hidden = false; form.elements.host.focus(); } };
+  $("#vps-refresh").onclick = () => run("list");
+  $("#vps-hide-key").onclick = hideKey;
+  issue.onsubmit = event => {
+    event.preventDefault();
+    if (busy) return;
+    const {label, days, quota} = issue.elements;
+    const name = label.value.trim();
+    if (rows.some(row => row.label === name) && !confirm("Заменить ключ «" + name + "»?")) return;
+    hideKey();
+    run("issue", {label:name, days:Number(days.value), quota:Number(quota.value)});
   };
+  entries.onclick = event => {
+    const button = event.target.closest("[data-vps-action]");
+    if (!button || busy) return;
+    const {vpsAction:action, vpsId:id} = button.dataset;
+    const row = rows.find(item => item.id === id);
+    if (!row) return;
+    if (action === "revoke" && !confirm("Отозвать ключ «" + row.label + "»?")) return;
+    const data = {id};
+    if (action === "renew" || action === "quota") {
+      const term = action === "renew";
+      const raw = prompt(term ? "Дней доступа с сегодняшнего дня (1–365)" : "Запросов в сутки (0 — без ограничений)", term ? "30" : row.quota);
+      if (raw === null) return;
+      const value = Number(raw);
+      if (!/^\d+$/.test(raw.trim()) || value < (term ? 1 : 0) || value > (term ? 365 : 1000000)) {
+        status.textContent = "Проверьте введённое число";
+        return;
+      }
+      data[term ? "days" : "quota"] = value;
+    }
+    run(action, data);
+  };
+  run("status").then(() => { if (current() && connected) run("list"); });
+  function poll() {
+    setTimeout(async () => {
+      if (!current()) return;
+      if (connected && form.hidden && document.visibilityState === "visible") {
+        await run("list", undefined, true);
+      }
+      poll();
+    }, 30000);
+  }
+  poll();
 }
 
 function renderPage() {
