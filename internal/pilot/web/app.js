@@ -2082,6 +2082,7 @@ let deviceData=null,deviceLoading=false,updatesData=null,updatesLoading=false,up
 let sourceUpdatesData=null,sourceUpdatesLoading=false,sourceUpdatesSerial=0;
 const lastSourceChecks=new Map(),sourceCheckErrors=new Map();
 const releaseNotes={
+ "0.2.0-beta.26":["Подписки VPS управляются из Pilot: сохранённое подключение, выдача ключей, блокировка, срок и лимиты","Для управления подписками обновите службу на VPS, сохранив её базу"],
  "0.2.0-beta.3":["Контрольный выпуск для KN-1811","Коробки, Geo Routing, исправления панели"],
  "0.2.0-beta.4":["DNS-тестер: системный резолвер, DoH, DoT и DoQ","Фильтры истории без удаления обучения","Темы Matrix, тёмная, светлая, Aero, Luna и свои цвета","Сведения о последних проверках обновлений; движок не менялся"],
  "0.2.0-beta.5":["Самодиагностика, предупреждения и диапазоны количества событий","Закрытие всплывающих окон вне области и по Esc; описание версии сохраняет раскрытие","Ручная очистка старой истории и восстановление наблюдений из копии; срок хранения 1–365 суток, по умолчанию выключено","Резервное копирование и восстановление настроек; облегчённый режим фоновых проверок","Импорт одной VPN-подписки, ручное и опциональное ежедневное обновление; без запуска туннелей","Уведомления текущего сеанса","Защитный откат при отказе службы или повторной потере двух контрольных HTTPS-подключений во время обновления; не проверяет скорость"],
@@ -2113,7 +2114,7 @@ document.addEventListener("toggle",e=>{
 },true);
 function releaseNotesHTML(version,scope="installed",defaultOpen=false){
  const key=scope+":"+String(version||"unknown");
- const notes=scope==="Codex"?null:releaseNotes[version];
+ const notes=scope==="Codex"&&version!=="0.2.0-beta.26"?null:releaseNotes[version];
  const open=releaseNotesOpen.has(key)?releaseNotesOpen.get(key):defaultOpen;
  return `<details class="release-notes" data-release-notes="${esc(key)}" ${open?"open":""}><summary>Что нового${version?" · "+esc(version):""}</summary>${Array.isArray(notes)?`<ul>${notes.map(note=>`<li>${esc(note)}</li>`).join("")}</ul><small>Локальное описание выпуска ChatGPT, не подтверждение источника установленного пакета.</small>`:"<p>Описание этого выпуска пока отсутствует в панели.</p>"}</details>`;
 }

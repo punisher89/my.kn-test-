@@ -12,6 +12,10 @@ spec.loader.exec_module(mod)
 
 
 class SSHInstallerTests(unittest.TestCase):
+    def test_release_versions_use_numeric_order(self):
+        self.assertGreater(mod.version_key("0.2.0-beta.26"), mod.version_key("0.2.0-beta.9"))
+        self.assertGreater(mod.version_key("0.2.0-beta.1"), mod.version_key("0.2.0-alpha.33"))
+
     def test_release_sources_labeled_and_pinned(self):
         marker = hashlib.sha256(b"test-pilot-SHA256SUMS").hexdigest()
         for source in ("ChatGPT", "Codex"):

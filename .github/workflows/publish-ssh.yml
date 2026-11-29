@@ -1,4 +1,4 @@
-name: Publish independent ChatGPT / Codex SSH release
+name: Publish Codex beta for the Pilot panel
 
 on:
   push:
@@ -6,13 +6,7 @@ on:
       - feature/pilot-vps-subscriptions
     paths:
       - .github/workflows/publish-ssh.yml
-      - scripts/publish-ssh-release.py
-      - release-source.txt
       - VERSION
-      - internal/pilot/**
-      - tests/**
-      - scripts/check.sh
-      - lua/**
   workflow_dispatch:
     inputs:
       source:
@@ -66,8 +60,6 @@ jobs:
           case "$origin" in Codex) ;; *) echo "::error::Unknown release source"; exit 1 ;; esac
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          # Publish only the beta candidate. The legacy migration pointer is separate.
-          test "$(cat VERSION)" = "0.2.0-beta.25"
           python3 scripts/publish-ssh-release.py --source "$origin" --push
       - name: Verify independent release is reachable via HTTPS
         shell: bash
@@ -76,7 +68,10 @@ jobs:
           version="$(cat VERSION)"
           url="https://raw.githubusercontent.com/punisher89/my.kn-test-/refs/heads/ssh-releases/v$version"
           curl --proto '=https' -fsSL --retry 2 --max-time 40 "$url/release-info.json" -o /tmp/pilot-info.json
-          python3 -c 'import json,os; i=json.load(open("/tmp/pilot-info.json")); assert i["version"] == open("VERSION").read().strip(); assert i["channel"]=="ssh" and i["source"] == "Codex" and i["signed_panel_updater_modified"] is False'
+          python3 -c 'import json,os; i=json.load(open("/tmp/pilot-info.json")); assert i["version"] == open("VERSION").read().strip() and i["git_sha"] == os.environ["GITHUB_SHA"]; assert i["channel"]=="ssh" and i["source"] == "Codex" and i["signed_panel_updater_modified"] is False'
+          pointer="https://raw.githubusercontent.com/punisher89/my.kn-test-/refs/heads/ssh-releases/latest-codex-beta.json?rev=$GITHUB_SHA"
+          curl --proto '=https' -fsSL --retry 4 --retry-delay 2 --max-time 40 "$pointer" -o /tmp/pilot-pointer.json
+          cmp /tmp/pilot-info.json /tmp/pilot-pointer.json
           curl --proto '=https' -fsSL --retry 2 --max-time 40 "$url/SHA256SUMS" -o /tmp/pilot-manifest
           python3 -c 'import json,hashlib; i=json.load(open("/tmp/pilot-info.json")); assert hashlib.sha256(open("/tmp/pilot-manifest","rb").read()).hexdigest()==i["manifest_sha256"]'
-          echo "Published independent SSH release; signed panel updater unchanged."
+          echo "Codex beta discovery pointer and checksums verified."

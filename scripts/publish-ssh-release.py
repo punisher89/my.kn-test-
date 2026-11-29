@@ -32,6 +32,14 @@ def sha256(raw):
     return hashlib.sha256(raw).hexdigest()
 
 
+def version_key(version):
+    match = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)-(alpha|beta)\.(\d+)", version)
+    if match is None:
+        raise ValueError("Expected numeric alpha or beta VERSION")
+    major, minor, patch, stage, number = match.groups()
+    return int(major), int(minor), int(patch), stage == "beta", int(number)
+
+
 def make_installer(version, source, manifest_hash):
     remote = f"https://raw.githubusercontent.com/{REPO}/refs/heads/{CHANNEL}/v{version}"
     label = f"Keenetic Pilot {version} ({source})"
@@ -133,17 +141,32 @@ def publish(version, files):
     # A small per-source discovery pointer is independent of signed packages/latest.json.
     # This lives exclusively in the separate ssh-releases branch.
     suffix = "-beta" if "-beta." in version else ""
-    files[f"latest-{info['source'].lower()}{suffix}.json"] = files["release-info.json"]
+    pointer = f"latest-{info['source'].lower()}{suffix}.json"
+    files[pointer] = files["release-info.json"]
     remote = git("ls-remote", "origin", f"refs/heads/{CHANNEL}")
     parent = None
     if remote:
-        parent = git("rev-parse", "HEAD") if False else None
         git("fetch", "origin", f"refs/heads/{CHANNEL}:refs/remotes/origin/{CHANNEL}")
         parent = git("rev-parse", f"refs/remotes/origin/{CHANNEL}")
+        try:
+            current_pointer = git("show", f"{parent}:{pointer}")
+        except subprocess.CalledProcessError:
+            current_pointer = ""
+        if current_pointer:
+            current = json.loads(current_pointer)
+            if current["source"] != info["source"]:
+                raise RuntimeError("Release pointer belongs to a different source")
+            if version_key(current["version"]) > version_key(version):
+                raise RuntimeError(f"Refusing to move {pointer} back to {version}")
         if subprocess.run(
             ["git", "cat-file", "-e", f"{parent}:v{version}/SHA256SUMS"],
             cwd=ROOT, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         ).returncode == 0:
+            existing = git("show", f"{parent}:v{version}/release-info.json")
+            published = json.loads(existing)
+            if existing == current_pointer and all(published[k] == info[k] for k in ("git_sha", "source", "version")):
+                print("Release already published from this commit:", version, info["source"])
+                return
             raise RuntimeError(f"v{version} already exists in {CHANNEL}; bump VERSION instead of overwriting")
     with tempfile.TemporaryDirectory(prefix="pilot-ssh-index-") as tempdir:
         env = {**os.environ, "GIT_INDEX_FILE": str(Path(tempdir) / "index")}
