@@ -24,6 +24,28 @@ running() {
     # inode rather than the spelling of the path reported by /proc.
     [ "/proc/$PID/exe" -ef "$BIN" ] && kill -0 "$PID" 2>/dev/null
 }
+# Recover only a uniquely identified controller of this installation.
+# The kernel lock identifies its owner even when the PID file is lost.
+recover_running() {
+    LOCK="$PREFIX/etc/keenetic-pilot/daemon.lock"
+    [ -f "$LOCK" ] || return 1
+    INODE=$(ls -iL "$LOCK" 2>/dev/null | awk '{print $1}') || return 1
+    case "$INODE" in ''|*[!0-9]*) return 1;; esac
+    OWNERS=$(awk -v inode="$INODE" '$2=="FLOCK" && $4=="WRITE" {n=split($6,a,":"); if(a[n]==inode) print $5}' /proc/locks 2>/dev/null) || return 1
+    case "$OWNERS" in ''|0*|*[!0-9]*) return 1;; esac
+    PID=$OWNERS
+    # Match the lock file itself, not just its inode number across devices.
+    FOUND=0
+    for FD in /proc/"$PID"/fd/*; do
+        if [ "$FD" -ef "$LOCK" ]; then FOUND=1; break; fi
+    done
+    [ "$FOUND" = 1 ] || return 1
+    [ "/proc/$PID/exe" -ef "$BIN" ] || return 1
+    kill -0 "$PID" 2>/dev/null || return 1
+    "$BIN" --config "$CONFIG" --health >/dev/null 2>&1 || return 1
+    echo "Recovered Pilot controller PID $PID"
+    return 0
+}
 start() {
     if running; then echo "Keenetic Pilot already running (PID $PID)"; return 0; fi
     [ -x "$BIN" ] && [ -f "$CONFIG" ] || { echo "Installation or configuration missing" >&2; return 1; }
@@ -52,13 +74,15 @@ start() {
     return 1
 }
 stop() {
-    if ! running; then
+    if ! running && ! recover_running; then
         if "$BIN" --config "$CONFIG" --health >/dev/null 2>&1; then echo "Controller active without matching PID file; stop that instance first" >&2; return 1; fi
         rm -f "$PIDFILE"; return 0
     fi
-    kill -TERM "$PID"
+    STOP_PID=$PID
+    kill -TERM "$STOP_PID"
     for ATTEMPT in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30; do
-        if ! running; then rm -f "$PIDFILE"; echo "Keenetic Pilot stopped"; return 0; fi
+        if ! kill -0 "$STOP_PID" 2>/dev/null || [ ! "/proc/$STOP_PID/exe" -ef "$BIN" ]; then rm -f "$PIDFILE"; echo "Keenetic Pilot stopped"; return 0; fi
+        if [ "$(awk '{print $3}' "/proc/$STOP_PID/stat" 2>/dev/null || true)" = Z ]; then rm -f "$PIDFILE"; echo "Keenetic Pilot stopped"; return 0; fi
         sleep 1
     done
     echo "Graceful stop timed out; installation unchanged, inspect $LOGFILE" >&2
@@ -68,6 +92,6 @@ case "${1:-}" in
     start) start;;
     stop|kill) stop;;
     restart) stop; start;;
-    status) if running; then "$BIN" --config "$CONFIG" --health; else echo "Keenetic Pilot stopped"; exit 1; fi;;
+    status) if running || recover_running >&2; then "$BIN" --config "$CONFIG" --health; else echo "Keenetic Pilot stopped"; exit 1; fi;;
     *) echo "Usage: $0 start|stop|restart|status" >&2; exit 2;;
 esac

@@ -319,18 +319,24 @@ class Installation(unittest.TestCase):
         self.assertEqual(self.config.read_bytes(), config)
         self.run_cmd([self.init, "status"], env=env)
 
-    def test_update_keeps_running_pilot_if_pidfile_does_not_match(self):
+    def test_update_recovers_missing_pidfile(self):
         pidfile = self.prefix / "var/run/keenetic-pilot.pid"
         old_pid = pidfile.read_text()
-        try:
-            pidfile.write_text("1\n")
-            result = self.install(ok=False)
-            self.assertNotEqual(result.returncode, 0)
-            self.assertIn("Installation failed during service-stop", result.stderr)
-            self.assertFalse(list(self.prefix.glob("keenetic-pilot.backup.*")))
-            self.assertEqual(self.health()["mode"], "router")
-        finally:
-            pidfile.write_text(old_pid)
+        config = self.config.read_bytes()
+        pidfile.unlink()
+        self.install()
+        self.assertNotEqual(pidfile.read_text(), old_pid)
+        self.assertEqual(config, self.config.read_bytes())
+        self.assertEqual(self.health()["mode"], "router")
+
+    def test_update_recovers_wrong_pidfile(self):
+        pidfile = self.prefix / "var/run/keenetic-pilot.pid"
+        old_pid = pidfile.read_text()
+        pidfile.write_text("1\n")
+        self.install()
+        self.assertNotEqual(pidfile.read_text(), old_pid)
+        self.assertNotEqual(pidfile.read_text().strip(), "1")
+        self.assertEqual(self.health()["mode"], "router")
 
     def test_real_panel_password_login_update_and_restart(self):
         jar = http.cookiejar.CookieJar()
