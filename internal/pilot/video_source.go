@@ -1,8 +1,10 @@
 package pilot
 
 import (
+	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,7 +19,8 @@ import (
 
 const (
 	// Use a fixed public clip, with no account, cookies, or local browser dependency.
-	youtubeProbePage = "https://www.youtube.com/watch?v=jNQXAC9IVRw"
+	youtubeProbeID   = "jNQXAC9IVRw"
+	youtubeProbePage = "https://www.youtube.com/watch?v=" + youtubeProbeID
 	videoPageLimit   = 1 << 20
 	videoSourceRetry = time.Minute
 	videoSourceTTL   = 10 * time.Minute
@@ -30,6 +33,21 @@ type videoSourceCache struct {
 	url       *url.URL
 	refreshAt time.Time
 	retryAt   time.Time
+}
+
+type manualVideoSource struct {
+	wan    string
+	url    *url.URL
+	digest [sha256.Size]byte
+	until  time.Time
+}
+
+func (m *Manager) cachedVideoSource(ctx context.Context, cache *videoSourceCache, wan, family string, now time.Time) (*url.URL, error) {
+	resolve := m.videoSourceHook
+	if resolve == nil {
+		resolve = func(ctx context.Context) (*url.URL, error) { return resolveVideoSource(ctx, wan, family) }
+	}
+	return cache.get(ctx, wan, now, resolve)
 }
 
 // A fresh URL is needed before starting a turn, not halfway through a trial.
@@ -79,12 +97,17 @@ func resolveVideoSource(ctx context.Context, wan, family string) (*url.URL, erro
 		},
 	}
 	defer transport.CloseIdleConnections()
+	return requestVideoSource(ctx, transport)
+}
+
+func requestVideoSource(ctx context.Context, transport http.RoundTripper) (*url.URL, error) {
 	client := &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, youtubeProbePage, nil)
 	if err != nil {
 		return nil, errVideoSource
 	}
 	req.Header.Set("Accept-Language", "en-US,en;q=0.9")
+	req.Header.Set("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Safari/537.36")
 	resp, err := client.Do(req)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -100,15 +123,34 @@ func resolveVideoSource(ctx context.Context, wan, family string) (*url.URL, erro
 }
 
 func videoURLFromPage(body io.Reader, now time.Time) (*url.URL, error) {
-	page, err := io.ReadAll(io.LimitReader(body, videoPageLimit))
-	if err != nil {
-		return nil, errors.New("не удалось прочитать страницу тестового видео YouTube")
-	}
-	const marker = "var ytInitialPlayerResponse"
-	_, jsonStart, _ := bytes.Cut(page, []byte(marker))
-	jsonStart = bytes.TrimSpace(jsonStart)
-	if len(jsonStart) == 0 || jsonStart[0] != '=' {
-		return nil, errVideoSource
+	page := bufio.NewReader(io.LimitReader(body, videoPageLimit))
+	// Stop reading as soon as the player object is decoded. Keep only the
+	// tail of a long HTML fragment when a marker spans two buffer fills.
+	var tail [64]byte
+	var tailLen int
+	for {
+		chunk, err := page.ReadSlice('=')
+		if err != nil && err != bufio.ErrBufferFull {
+			return nil, errVideoSource
+		}
+		item := chunk
+		if err == nil {
+			item = bytes.TrimSpace(chunk[:len(chunk)-1])
+			if len(item) < len(tail) && tailLen > 0 {
+				var joined [128]byte
+				n := copy(joined[:], tail[:tailLen])
+				n += copy(joined[n:], item)
+				item = bytes.TrimSpace(joined[:n])
+			}
+			if bytes.HasSuffix(item, []byte("var ytInitialPlayerResponse")) ||
+				bytes.HasSuffix(item, []byte(`window["ytInitialPlayerResponse"]`)) ||
+				bytes.HasSuffix(item, []byte("window.ytInitialPlayerResponse")) {
+				break
+			}
+			tailLen = 0
+			continue
+		}
+		tailLen = copy(tail[:], chunk[len(chunk)-len(tail):])
 	}
 	type format struct {
 		URL      string `json:"url"`
@@ -116,12 +158,15 @@ func videoURLFromPage(body io.Reader, now time.Time) (*url.URL, error) {
 	}
 	var player struct {
 		Playability struct{ Status string } `json:"playabilityStatus"`
-		Streaming   struct {
+		Details     struct {
+			VideoID string `json:"videoId"`
+		} `json:"videoDetails"`
+		Streaming struct {
 			Formats         []format `json:"formats"`
 			AdaptiveFormats []format `json:"adaptiveFormats"`
 		} `json:"streamingData"`
 	}
-	if err := json.NewDecoder(bytes.NewReader(jsonStart[1:])).Decode(&player); err != nil || player.Playability.Status != "OK" {
+	if err := json.NewDecoder(page).Decode(&player); err != nil || player.Playability.Status != "OK" || player.Details.VideoID != youtubeProbeID {
 		return nil, errVideoSource
 	}
 	var webm *url.URL
@@ -130,7 +175,11 @@ func videoURLFromPage(body io.Reader, now time.Time) (*url.URL, error) {
 			continue
 		}
 		u, err := parseVideoURL(f.URL, now.Add(65*time.Second))
-		if err != nil || u.Query().Has("range") {
+		if err != nil {
+			continue
+		}
+		query := u.Query()
+		if query.Has("range") || query.Get("sig") == "" && query.Get("signature") == "" {
 			continue
 		}
 		if strings.HasPrefix(f.MIMEType, "video/mp4") {

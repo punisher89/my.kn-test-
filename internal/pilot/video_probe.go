@@ -3,6 +3,7 @@ package pilot
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
 	"encoding/binary"
 	"errors"
@@ -33,7 +34,8 @@ type VideoProbeResult struct {
 	FirstByteMS  int64  `json:"first_byte_ms,omitempty"`
 	DurationMS   int64  `json:"duration_ms"`
 	Error        string `json:"error,omitempty"`
-	local        bool   // HTTP, DNS, certificate or local routing error; inconclusive for tuning
+	digest       [sha256.Size]byte
+	local        bool // HTTP, DNS, certificate or local routing error; inconclusive for tuning
 }
 
 // Only numeric measurements are retained for the status page and diagnostic export.
@@ -57,45 +59,51 @@ func isYouTubeCDNHost(host string) bool {
 }
 
 func parseVideoURL(raw string, now time.Time) (*url.URL, error) {
-    if len(raw) < 50 || len(raw) > 8192 || strings.ContainsAny(raw, "\r\n") {
-        return nil, errors.New("нужна действующая временная ссылка на видеопоток")
-    }
-    u, err := url.Parse(raw)
-    if err != nil || u == nil || u.Scheme != "https" || u.Opaque != "" || u.User != nil || u.Fragment != "" {
-        return nil, errors.New("разрешена только HTTPS-ссылка на YouTube CDN")
-    }
-    host := strings.ToLower(u.Hostname())
-    path := u.EscapedPath()
-    playbackPath := path == "/videoplayback" || strings.HasPrefix(path, "/videoplayback/")
-    if !isYouTubeCDNHost(host) || u.Port() != "" && u.Port() != "443" || !playbackPath || u.RawQuery == "" {
-        return nil, errors.New("нужен адрес videoplayback на поддомене googlevideo.com")
-    }
-    expires := u.Query().Get("expire")
-    if expires == "" {
-        return nil, errors.New("в ссылке нет временного параметра expire")
-    }
-    unix, err := strconv.ParseInt(expires, 10, 64)
-    if err != nil || unix <= now.Add(10*time.Second).Unix() || unix > now.Add(24*time.Hour).Unix() {
-        return nil, errors.New("ссылка истекла или время её действия некорректно")
-    }
-    return u, nil
+	if len(raw) < 50 || len(raw) > 8192 || strings.ContainsAny(raw, "\r\n") {
+		return nil, errors.New("нужна действующая временная ссылка на видеопоток")
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u == nil || u.Scheme != "https" || u.Opaque != "" || u.User != nil || u.Fragment != "" {
+		return nil, errors.New("разрешена только HTTPS-ссылка на YouTube CDN")
+	}
+	host := strings.ToLower(u.Hostname())
+	path := u.EscapedPath()
+	playbackPath := path == "/videoplayback" || strings.HasPrefix(path, "/videoplayback/")
+	if !isYouTubeCDNHost(host) || u.Port() != "" && u.Port() != "443" || !playbackPath || u.RawQuery == "" {
+		return nil, errors.New("нужен адрес videoplayback на поддомене googlevideo.com")
+	}
+	expires := u.Query().Get("expire")
+	if expires == "" {
+		return nil, errors.New("в ссылке нет временного параметра expire")
+	}
+	unix, err := strconv.ParseInt(expires, 10, 64)
+	if err != nil || unix <= now.Add(10*time.Second).Unix() || unix > now.Add(24*time.Hour).Unix() {
+		return nil, errors.New("ссылка истекла или время её действия некорректно")
+	}
+	return u, nil
 }
 
 func videoContentRange(raw string) (int, error) {
-    s, ok := strings.CutPrefix(raw, "bytes ")
-    if !ok { return 0, errors.New("нет корректного Content-Range") }
-    bounds, total, ok := strings.Cut(s, "/")
-    if !ok { return 0, errors.New("нет корректного Content-Range") }
-    first, last, ok := strings.Cut(bounds, "-")
-    if !ok { return 0, errors.New("нет корректного Content-Range") }
-    a, e1 := strconv.ParseInt(first, 10, 64)
-    b, e2 := strconv.ParseInt(last, 10, 64)
-    size, e3 := strconv.ParseInt(total, 10, 64)
-    if e1 != nil || e2 != nil || e3 != nil || a != 0 || b < 0 || b >= videoProbeLimit || size <= b ||
-        b != int64(videoProbeLimit-1) && b != size-1 {
-        return 0, errors.New("сервер вернул неожиданный диапазон")
-    }
-    return int(b + 1), nil
+	s, ok := strings.CutPrefix(raw, "bytes ")
+	if !ok {
+		return 0, errors.New("нет корректного Content-Range")
+	}
+	bounds, total, ok := strings.Cut(s, "/")
+	if !ok {
+		return 0, errors.New("нет корректного Content-Range")
+	}
+	first, last, ok := strings.Cut(bounds, "-")
+	if !ok {
+		return 0, errors.New("нет корректного Content-Range")
+	}
+	a, e1 := strconv.ParseInt(first, 10, 64)
+	b, e2 := strconv.ParseInt(last, 10, 64)
+	size, e3 := strconv.ParseInt(total, 10, 64)
+	if e1 != nil || e2 != nil || e3 != nil || a != 0 || b < 0 || b >= videoProbeLimit || size <= b ||
+		b != int64(videoProbeLimit-1) && b != size-1 {
+		return 0, errors.New("сервер вернул неожиданный диапазон")
+	}
+	return int(b + 1), nil
 }
 
 func readVideoFragment(ctx context.Context, resp *http.Response, start time.Time, result VideoProbeResult) VideoProbeResult {
@@ -166,6 +174,9 @@ func readVideoFragment(ctx context.Context, resp *http.Response, start time.Time
 		result.Error = "диапазон не содержит медиаданные"
 	}
 	result.OK = result.Error == ""
+	if result.OK {
+		result.digest = sha256.Sum256(buffer[:result.Bytes])
+	}
 	return result
 }
 
@@ -259,26 +270,66 @@ func requestVideoFragment(ctx context.Context, u *url.URL, transport http.RoundT
 	return readVideoFragment(ctx, resp, start, result)
 }
 
-// CheckYouTubeVideo does not persist the signed URL, change strategies, restart
-// nfqws2 or write reports. A webpage check remains distinct from a video check.
+// CheckYouTubeVideo probes the automatic source when no URL is supplied. A
+// successful manual probe can seed a later search of that exact IPv4 CDN host.
+// Signed addresses and digests stay in memory and never enter reports.
 func (m *Manager) CheckYouTubeVideo(ctx context.Context, raw string) (VideoProbeResult, error) {
-	u, err := parseVideoURL(raw, time.Now())
-	if err != nil {
-		return VideoProbeResult{}, err
+	var u *url.URL
+	if raw != "" {
+		var err error
+		u, err = parseVideoURL(raw, time.Now())
+		if err != nil {
+			return VideoProbeResult{}, err
+		}
 	}
 	if !m.op.TryLock() {
 		return VideoProbeResult{}, ErrBusy
 	}
 	defer m.op.Unlock()
-	m.mu.Lock()
 	now := time.Now()
 	if now.Sub(m.lastVideoProbeAt) < 15*time.Second {
-		m.mu.Unlock()
 		return VideoProbeResult{}, errors.New("повторная проверка доступна через 15 секунд")
 	}
 	m.lastVideoProbeAt = now
-	m.mu.Unlock()
-	result := probeVideoFragment(ctx, u, HTTPProber{}, "tcp4", tls.VersionTLS12, 0, videoProbeTimeout, false)
-	m.recordVideo(result)
+	var result VideoProbeResult
+	defer func() { m.recordVideo(result) }()
+	wan := m.Config().WAN
+	if m.backend.Kind() != "router" {
+		wan = ""
+	}
+	manual := u != nil
+	cache := &m.videoSources[0]
+	if !manual {
+		var err error
+		u, err = m.cachedVideoSource(ctx, cache, wan, "tcp4", now)
+		if err != nil {
+			result.Error = err.Error()
+			return result, nil
+		}
+	}
+	result = probeVideoFragment(ctx, u, HTTPProber{Interface: wan}, "tcp4", tls.VersionTLS12, 0, videoProbeTimeout, false)
+	if !manual {
+		if videoURLRejected(result.Status) {
+			cache.url = nil
+		}
+		if result.OK && result.Bytes != videoProbeLimit {
+			result.OK = false
+			result.Error = "нет полного контрольного видеофрагмента"
+		}
+	}
+	if manual && result.OK && result.Bytes == videoProbeLimit {
+		if valid, err := parseVideoURL(u.String(), now.Add(65*time.Second)); err == nil {
+			m.videoManual = manualVideoSource{wan: wan, url: valid, digest: result.digest, until: now.Add(videoSourceTTL)}
+		}
+	}
 	return result, nil
+}
+
+func videoURLRejected(status int) bool {
+	switch status {
+	case http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusGone:
+		return true
+	default:
+		return false
+	}
 }
