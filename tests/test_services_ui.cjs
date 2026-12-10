@@ -17,6 +17,10 @@ let relay={worker_host:'',status:'draft_only',can_route:false,source:'t0fox/d2o 
    const json=(body,status=200)=>route.fulfill({status,json:body});
    if(url.pathname==='/auth/status')return json({configured:true,authenticated:true});
    if(url.pathname==='/api/status')return json(demo);
+   if(url.pathname==='/api/youtube/video-test'){
+     assert.deepEqual(route.request().postDataJSON(),{url:''});
+     return json({ok:true,status:206,bytes:65536,media_type:'video/mp4',content_range:'bytes 0-65535',duration_ms:25});
+   }
    if(url.pathname==='/api/telegram/relay-draft'){
      if(method==='PUT'){
        assert.deepEqual(Object.keys(route.request().postDataJSON()),['worker_host']);
@@ -111,6 +115,8 @@ let relay={worker_host:'',status:'draft_only',can_route:false,source:'t0fox/d2o 
   // Restore YouTube from the same panel without altering unrelated profiles.
   await page.evaluate(()=>{location.hash='profiles';});
   await page.locator('#youtube-restore').waitFor();
+  await page.locator('#youtube-video-check').click();
+  await page.locator('#youtube-video-report').getByText('Фрагмент видео получен',{exact:true}).waitFor();
   page.on('dialog',async dialog=>dialog.accept());
   const otherBefore=demo.config.profiles.filter(p=>p.id!=='youtube').map(p=>({id:p.id,strategy:p.strategy}));
   await page.locator('#youtube-restore').click();

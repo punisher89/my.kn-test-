@@ -156,7 +156,7 @@ function heading(title, subtitle, actions = "") {
 function logo(p) {
   return `<div class="service-logo ${p.id === "discord" ? "discord" : ""}">${p.id === "youtube" ? "▶" : p.id === "discord" ? "◒" : esc(p.name[0])}</div>`;
 }
-function domainStageName(stage,reason){if(stage==="waiting")return ({resources:"Ждём свободные ресурсы",switch_budget:"Ждём лимит смен",time_slice:"Поиск продолжится"})[reason]||"Ожидание продолжения";return ({direct:"Проверка напрямую",search:"Испытание методов",confirm:"Подтверждение",applied:"Метод применён",unmeasured:"Недостаточно данных",exhausted:"Каталог проверен",waiting:"Поиск на паузе",cancelled:"Поиск остановлен",error:"Не удалось применить"})[stage]||stage;}
+function domainStageName(stage,reason){if(stage==="waiting")return ({resources:"Ждём свободные ресурсы",switch_budget:"Ждём лимит смен",time_slice:"Поиск продолжится"})[reason]||"Ожидание продолжения";return ({direct:"Проверка напрямую",search:"Испытание методов",confirm:"Подтверждение",applied:"Метод применён",verified:"Видеофрагмент проверен",unmeasured:"Недостаточно данных",exhausted:"Каталог проверен",waiting:"Поиск на паузе",cancelled:"Поиск остановлен",error:"Не удалось применить"})[stage]||stage;}
 function domainReasonHelp(d){return ({
  client_hello_missing:"Открой этот сервис на проблемном устройстве. Pilot ждёт свежий образец ошибочного TLS-подключения и повторит проверку автоматически.",
  client_hello:"Форма TLS-подключения пока не позволяет завершить проверку. Открой сервис повторно на том же устройстве; поиск продолжится автоматически.",
@@ -166,7 +166,11 @@ function domainReasonHelp(d){return ({
  dns:"Не удалось разрешить имя. Проверь DNS роутера; после паузы Pilot повторит проверку.",
  certificate:"Не прошла проверка сертификата. Проверь время на роутере и сертификат сайта; проверка TLS остаётся включённой.",
  probe_unmeasured:"Проба не дала достоверного результата. Подробности ниже; при повторении выгрузи диагностику.",
- video_url_required:"Для видеодомена Googlevideo общий HTTPS-ответ не подтверждает загрузку видео. Текущий метод сохранён. Проверьте фрагмент в разделе «Сервисы и домены».",
+ video_url_required:"Для Googlevideo нужен подтверждённый видеозапрос. Текущий метод сохранён.",
+ video_scope:"Контрольный фрагмент Googlevideo проверяется по HTTPS на порту 443.",
+ video_source:"Не удалось получить или использовать временный адрес видео. Текущий метод сохранён. Pilot повторит получение адреса.",
+ video_response:"Googlevideo не передал полный контрольный видеофрагмент. Текущий метод сохранён.",
+ video_mismatch:"Байты контрольного фрагмента различаются между пробами. Текущий метод сохранён.",
  mixed_direct:"Прямые подключения дали разные результаты. Pilot повторит проверку после паузы.",
  time_slice:"Порция поиска завершена. Следующая попытка продолжится с того же кандидата; другие домены тоже получат очередь.",
  switch_budget:"Достигнут лимит смен рабочего метода. Поиск продолжится после окончания паузы."
@@ -175,7 +179,8 @@ function domainSearchMini(){const d=state.domain_job;return `<div class="panel d
 function domainSearchPanel(){
  const d=state.domain_job;if(!d)return '<div class="panel"><h3>Полный автоподбор доменов</h3><p>После повторных сбоев запускает собственные HTTPS-пробы. Очередь: '+(state.domain_queue||0)+'. Пробные методы изолированы от обычного трафика.</p></div>';
  const key="domain/"+d.started;
- return `<div class="panel domain-search-report"><div class="panel-head"><h2>${d.finished?"Последний поиск":"Автоподбор"} · ${esc(d.scope.host)}</h2>${badge(domainStageName(d.stage,d.reason),d.stage==="applied"?"":"warn")}</div><p>${esc(tlsLabels[d.scope.tls]||d.scope.tls)} · ${esc(d.scope.family)} · порт ${d.scope.port} · в очереди: ${state.domain_queue||0}${d.candidate_total?" · кандидат "+d.candidate_index+"/"+d.candidate_total:""}</p><p>${d.candidate&&!d.finished?"Сейчас: "+esc(strategyName(d.candidate)):d.selected?"Применён: "+esc(strategyName(d.selected)):"Действующий метод сохранён"}</p>${domainReasonHelp(d)?`<p class="domain-search-help">${esc(domainReasonHelp(d))}</p>`:""}${state.background_hold?`<p class="domain-resource-hold">Фоновые проверки отложены: ${esc(state.background_hold)}</p>`:""}${d.error?`<p class="subtle">${esc(d.error)}</p>`:""}${d.next_at?`<p>Следующая попытка не раньше ${esc(new Date(d.next_at).toLocaleString("ru-RU"))}</p>`:""}<p class="subtle">Проверяется HTTPS с роутера; это не подтверждение видео, голоса или ClientHello телевизора.</p>${(d.trials||[]).map((t,i)=>`<details class="trial trial-compact" data-trial="${esc(key+"/"+i)}" ${trialOpen.get(key+"/"+i)?"open":""}><summary><strong>${esc(t.strategy.startsWith("direct:")?"Без обхода":(t.strategy.startsWith("confirm:")?"Подтверждение · ":"")+strategyName(t.strategy.split(":").slice(1).join(":")))}</strong><small>${t.results.filter(r=>r.ok).length}/${t.results.length} проб</small>${badge(t.passed?"Пройдено":t.error?"Не измерено":"Не прошло",t.passed?"":"warn")}</summary>${t.error?`<p>${esc(t.error)}</p>`:""}<div class="table-scroll"><table class="probe-table"><tbody>${t.results.map(r=>`<tr><td>${esc(r.url)}${r.peer?`<br><small>${esc(r.peer)}${r.client_hello_response?" · есть ответ на форму ClientHello":""}</small>`:""}</td><td>${esc(r.tls)} / ${esc(r.family)}</td><td>${r.status||"—"} · ${r.duration_ms} мс</td><td>${r.ok?"Есть ответ":esc(r.error)}</td></tr>`).join("")}</tbody></table></div></details>`).join("")}${d.finished?`<button id="domain-retry" ${manualBlocked()?"disabled":""}>Повторить поиск этого домена</button>`:""}</div>`;
+ const video=d.scope.port===443&&d.scope.host.endsWith(".googlevideo.com");
+ return `<div class="panel domain-search-report"><div class="panel-head"><h2>${d.finished?"Последний поиск":"Автоподбор"} · ${esc(d.scope.host)}</h2>${badge(domainStageName(d.stage,d.reason),["applied","verified"].includes(d.stage)?"":"warn")}</div><p>${esc(tlsLabels[d.scope.tls]||d.scope.tls)} · ${esc(d.scope.family)} · порт ${d.scope.port} · в очереди: ${state.domain_queue||0}${d.candidate_total?" · кандидат "+d.candidate_index+"/"+d.candidate_total:""}</p><p>${d.candidate&&!d.finished?"Сейчас: "+esc(strategyName(d.candidate)):d.selected?"Применён: "+esc(strategyName(d.selected)):"Действующий метод сохранён"}</p>${domainReasonHelp(d)?`<p class="domain-search-help">${esc(domainReasonHelp(d))}</p>`:""}${state.background_hold?`<p class="domain-resource-hold">Фоновые проверки отложены: ${esc(state.background_hold)}</p>`:""}${d.error?`<p class="subtle">${esc(d.error)}</p>`:""}${d.next_at?`<p>Следующая попытка не раньше ${esc(new Date(d.next_at).toLocaleString("ru-RU"))}</p>`:""}<p class="subtle">${video?"Pilot проверяет контрольный видеофрагмент с роутера. Воспроизведение на телевизоре проверяется отдельно.":"Проверяется HTTPS с роутера; это не подтверждение видео, голоса или ClientHello телевизора."}</p>${(d.trials||[]).map((t,i)=>`<details class="trial trial-compact" data-trial="${esc(key+"/"+i)}" ${trialOpen.get(key+"/"+i)?"open":""}><summary><strong>${esc(t.strategy.startsWith("direct:")?"Без обхода":(t.strategy.startsWith("confirm:")?"Подтверждение · ":"")+strategyName(t.strategy.split(":").slice(1).join(":")))}</strong><small>${t.results.filter(r=>r.ok).length}/${t.results.length} проб</small>${badge(t.passed?"Пройдено":t.error?"Не измерено":"Не прошло",t.passed?"":"warn")}</summary>${t.error?`<p>${esc(t.error)}</p>`:""}<div class="table-scroll"><table class="probe-table"><tbody>${t.results.map(r=>`<tr><td>${esc(r.url)}${r.peer?`<br><small>${esc(r.peer)}${r.client_hello_response?" · есть ответ на форму ClientHello":""}</small>`:""}</td><td>${esc(r.tls)} / ${esc(r.family)}</td><td>${r.status||"—"} · ${r.duration_ms} мс${r.video_bytes?` · ${Number(r.video_bytes)} Б`:""}</td><td>${r.ok?(r.video_bytes?"Видеофрагмент получен":"Есть ответ"):esc(r.error)}</td></tr>`).join("")}</tbody></table></div></details>`).join("")}${d.finished?`<button id="domain-retry" ${manualBlocked()?"disabled":""}>Повторить поиск этого домена</button>`:""}</div>`;
 }
 function tuneRunning(){return Boolean((state.job&&!state.job.finished)||(state.domain_job&&!state.domain_job.finished));}
 function jobSummary() {
@@ -385,13 +390,13 @@ function videoProbeMarkup(){
 function youtubeVideoCheckPanel(){
   if(!state.config.profiles.some(p=>p.id==="youtube"))return "";
   return `<section class="panel video-check-panel"><div class="panel-head"><h2>YouTube · проверить реальные байты видео</h2></div>
-  <p class="subtle">Вставьте временную HTTPS-ссылку <code>videoplayback</code> с <code>*.googlevideo.com</code>, полученную при запуске видео. Адрес с подписью используется только в оперативной памяти при проверке и не добавляется в настройки, журнал или диагностику.</p>
-  <div class="field"><label for="youtube-video-url">Временная ссылка на видео</label>
+  <p class="subtle">Нажмите «Проверить видеофрагмент», чтобы Pilot сам получил адрес тестового ролика. Если YouTube не выдал адрес, можно вставить временную ссылку вручную.</p>
+  <div class="field"><label for="youtube-video-url">Временная ссылка на видео, необязательно</label>
   <input id="youtube-video-url" type="password" autocomplete="off" spellcheck="false" maxlength="8192" placeholder="https://rr…googlevideo.com/videoplayback?…" />
   <small>Проверка из роутера: HTTP 206, MIME video/*, Content-Range, первые 64 КиБ и время загрузки. Работа телевизора и плавность воспроизведения проверяются отдельно.</small></div>
   <div class="form-actions"><button type="button" id="youtube-restore" class="primary" ${manualBlocked()?"disabled":""}>Вернуть fake-host-md5 и закрепить YouTube</button></div>
   <p class="subtle">Восстановление дополняет охват YouTube/CDN из каталога (с учётом исключений), включает ранее работавший метод и запрещает автоподбору автоматически менять его по ответу страницы. Настройки других сервисов сохраняются. Изменение кратко перезапустит движок.</p>
-  <div class="form-actions"><button type="button" id="youtube-video-check" ${videoProbeBusy||manualBlocked()?"disabled":""}>Проверить видеофрагмент</button></div>
+  <div class="form-actions"><button type="button" id="youtube-video-check" ${videoProbeBusy||manualBlocked()?"disabled":""}>Проверить видеофрагмент</button><button type="button" id="youtube-download-diagnostics">Скачать диагностику</button></div>
   <div id="youtube-video-report" aria-live="polite">${videoProbeMarkup()}</div></section>`;
 }
 function bindYoutubeRestore(){
@@ -414,13 +419,13 @@ function bindYoutubeRestore(){
   }));
 }
 function bindYoutubeVideoCheck(){
+  $("#youtube-download-diagnostics")?.addEventListener("click", downloadDiagnostics);
   const button=$("#youtube-video-check"),input=$("#youtube-video-url"),report=$("#youtube-video-report");
   if(!button||!input||!report)return;
   button.addEventListener("click",async()=>{
     if(videoProbeBusy)return;
     const url=input.value.trim();
     input.value="";
-    if(!url){notify("Вставьте временный адрес видеопотока",true);return;}
     videoProbeBusy=true;button.disabled=true;button.textContent="Проверяется…";
     try {
       videoProbeReport=await api("youtube/video-test","POST",{url});

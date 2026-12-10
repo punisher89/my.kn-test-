@@ -36,6 +36,14 @@ let cancels=0,retries=0;
  demo.domain_job.reason='execution_unconfirmed';await page.evaluate(()=>refresh());assert.match(await page.locator('.domain-search-help').innerText(),/повторит этот кандидат автоматически/);
  demo.domain_job.stage='waiting';demo.domain_job.reason='resources';await page.evaluate(()=>refresh());assert.match(await page.locator('.domain-search-report').innerText(),/Ждём свободные ресурсы/);assert.match(await page.locator('.domain-search-help').innerText(),/снижения нагрузки/);
  demo.domain_job.reason='http_response';await page.evaluate(()=>refresh());assert.match(await page.locator('.domain-search-help').innerText(),/не подтверждает работу сервиса/);
+ demo.domain_job.scope={...scope,host:'rr1.googlevideo.com',tls:'tls12'};
+ demo.domain_job.stage='unmeasured';demo.domain_job.reason='video_source';
+ await page.evaluate(()=>refresh());assert.match(await page.locator('.domain-search-help').innerText(),/Pilot повторит получение адреса/);
+ demo.domain_job.trials=[{strategy:'confirm:fake-md5',passed:true,results:[{url:'https://rr1.googlevideo.com/videoplayback',status:206,video_bytes:65536,tls:'1.2',family:'tcp4',duration_ms:120,ok:true}]}];
+ await page.evaluate(()=>refresh());
+ assert.match(await page.locator('.domain-search-report').innerText(),/контрольный видеофрагмент/);
+ assert.match(await page.locator('.domain-search-report [data-trial]').textContent(),/65536 Б.*Видеофрагмент получен/);
+
  delete demo.domain_job.reason;delete demo.domain_job.next_at;
  demo.domain_job.stage='applied';demo.domain_job.selected='fake-md5';demo.domain_job.error='';demo.verified_domains=1;demo.domain_queue=0;
  await page.evaluate(()=>{location.hash='overview';});await page.locator('.domain-search-mini').waitFor();await page.evaluate(()=>refresh());assert.match(await page.locator('.domain-search-mini').innerText(),/Метод применён/);assert.match(await page.locator('.domain-search-mini').innerText(),/подтверждений: 1/);

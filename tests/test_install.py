@@ -303,11 +303,16 @@ class Installation(unittest.TestCase):
     def test_update_stops_pilot_through_symlink_with_legacy_init_script(self):
         alias = self.base / "entware-alias"
         alias.symlink_to(self.prefix, target_is_directory=True)
-        # Reproduce the old init script's literal comparison against /proc.
+        # The old init script used a literal /proc path and did not recover
+        # the controller through its kernel lock when that check failed.
         init = self.init.read_text()
-        old_check = '[ "$(readlink "/proc/$PID/exe" 2>/dev/null || true)" = "$BIN" ]'
-        self.assertIn('[ "/proc/$PID/exe" -ef "$BIN" ]', init)
-        self.init.write_text(init.replace('[ "/proc/$PID/exe" -ef "$BIN" ]', old_check))
+        inode_check = '[ "/proc/$PID/exe" -ef "$BIN" ] && kill -0'
+        old_check = '[ "$(readlink "/proc/$PID/exe" 2>/dev/null || true)" = "$BIN" ] && kill -0'
+        self.assertIn(inode_check, init)
+        self.assertIn("\nstart() {", init)
+        legacy = init.replace(inode_check, old_check, 1)
+        legacy = legacy.replace("\nstart() {", "\nrecover_running() { return 1; }\n\nstart() {", 1)
+        self.init.write_text(legacy)
         env = {**self.env, "PILOT_PREFIX": str(alias)}
         self.assertNotEqual(self.run_cmd([self.init, "status"], ok=False, env=env).returncode, 0)
         self.assertEqual(self.health()["mode"], "router")

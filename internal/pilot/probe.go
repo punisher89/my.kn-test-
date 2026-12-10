@@ -26,6 +26,7 @@ type ProbeResult struct {
 	Retried     bool   `json:"retried,omitempty"`
 	OK          bool   `json:"ok"`
 	Status      int    `json:"status,omitempty"`
+	VideoBytes  int    `json:"video_bytes,omitempty"`
 	DurationMS  int64  `json:"duration_ms"`
 	Error       string `json:"error,omitempty"`
 }
@@ -144,22 +145,22 @@ func (p HTTPProber) dialPublic(ctx context.Context, host, port, family string, t
 		}
 	}
 	d := net.Dialer{Timeout: timeout}
-	if (direct && p.MarkDirect) || p.TrialMark {
+	var mark int
+	if p.TrialMark {
+		mark = 0x200000dc
+	} else if direct && p.MarkDirect {
+		mark = 0x40000000
+	}
+	if p.Interface != "" || mark != 0 {
 		d.Control = func(_, _ string, raw syscall.RawConn) error {
 			var socketErr error
 			err := raw.Control(func(fd uintptr) {
 				if p.Interface != "" {
 					socketErr = syscall.SetsockoptString(int(fd), syscall.SOL_SOCKET, syscall.SO_BINDTODEVICE, p.Interface)
-					if socketErr != nil {
-						return
-					}
 				}
-				socketErr = syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_MARK, func() int {
-					if p.TrialMark {
-						return 0x200000dc
-					}
-					return 0x40000000
-				}())
+				if socketErr == nil && mark != 0 {
+					socketErr = syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_MARK, mark)
+				}
 			})
 			if err != nil {
 				return err

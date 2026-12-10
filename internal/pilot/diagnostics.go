@@ -57,6 +57,8 @@ type DiagnosticActiveSearch struct {
 	Finished  *time.Time  `json:"finished,omitempty"`
 	NextAt    *time.Time  `json:"next_at,omitempty"`
 	Trials    int         `json:"trials"`
+	VideoResponses int   `json:"video_responses,omitempty"`
+	VideoBytes int       `json:"video_bytes,omitempty"`
 	Queue     int         `json:"queue"`
 	Saved     int         `json:"saved_confirmations"`
 	HasError  bool        `json:"has_error"`
@@ -230,7 +232,7 @@ func (m *Manager) Diagnostics() DiagnosticReport {
 	d.Resources = DiagnosticResources{CPUPercent: device.CPUPercent, PilotCPUPercent: device.PilotCPUPercent, EngineCPUPercent: device.EngineCPUPercent, CPUCores: device.CPUCores, Load: device.Load, MemoryTotal: device.MemoryTotal, MemoryAvailable: device.MemoryAvailable, Temperatures: device.Temperatures, BackgroundHold: hold}
 	if j := s.DomainJob; j != nil && j.Scope.valid() {
 		stage := "unknown"
-		for _, known := range []string{"direct", "search", "confirm", "applied", "unmeasured", "exhausted", "waiting", "cancelled", "error"} {
+		for _, known := range []string{"direct", "search", "confirm", "applied", "verified", "unmeasured", "exhausted", "waiting", "cancelled", "error"} {
 			if j.Stage == known {
 				stage = known
 			}
@@ -244,6 +246,16 @@ func (m *Manager) Diagnostics() DiagnosticReport {
 		}
 		d.ActiveSearch = &DiagnosticActiveSearch{Scope: j.Scope, Stage: stage, Candidate: candidate, Selected: selected, Started: j.Started, Finished: j.Finished, NextAt: j.NextAt, Trials: len(j.Trials), Queue: s.DomainQueue, Saved: s.VerifiedDomains, HasError: j.Error != ""}
 		d.ActiveSearch.Reason = activeReasonCode(j.Reason)
+		if isYouTubeCDNHost(j.Scope.Host) {
+			for _, trial := range j.Trials {
+				for _, probe := range trial.Results {
+					if probe.Status != 0 {
+						d.ActiveSearch.VideoResponses++
+					}
+					d.ActiveSearch.VideoBytes += probe.VideoBytes
+				}
+			}
+		}
 	}
 	for _, p := range s.Config.Profiles {
 		profile := DiagnosticProfile{ID: p.ID, Domains: append([]string{}, p.Domains...), Strategy: p.Strategy}

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -63,6 +64,9 @@ type Manager struct {
 	activeProbeHook  activeProbeFunc
 	activeHello      *helloSample
 	checks           map[string]ServiceCheck
+	videoSources     [2]videoSourceCache // IPv4 and IPv6, protected by op
+	videoSourceHook  func(context.Context) (*url.URL, error)
+	videoManual      manualVideoSource // protected by op
 	lastVideoProbeAt time.Time
 	lastVideo VideoMeasurement
 	backgroundHold   string
