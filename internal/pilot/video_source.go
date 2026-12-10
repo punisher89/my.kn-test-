@@ -66,7 +66,7 @@ func (cache *videoSourceCache) get(ctx context.Context, wan string, now time.Tim
 	return u, nil
 }
 
-func resolveVideoSource(ctx context.Context, family string) (*url.URL, error) {
+func resolveVideoSource(ctx context.Context, wan, family string) (*url.URL, error) {
 	ctx, cancel := context.WithTimeout(ctx, 6*time.Second)
 	defer cancel()
 	transport := &http.Transport{
@@ -75,7 +75,7 @@ func resolveVideoSource(ctx context.Context, family string) (*url.URL, error) {
 			if address != "www.youtube.com:443" {
 				return nil, errVideoSource
 			}
-			return (HTTPProber{}).dialPublic(ctx, "www.youtube.com", "443", family, 6*time.Second, false)
+			return (HTTPProber{Interface: wan}).dialPublic(ctx, "www.youtube.com", "443", family, 6*time.Second, false)
 		},
 	}
 	defer transport.CloseIdleConnections()

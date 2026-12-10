@@ -312,7 +312,7 @@ func (m *Manager) searchDomain(ctx context.Context, c Config, s DomainScope) (st
 		previous := videoCache.url
 		resolve := m.videoSourceHook
 		if resolve == nil {
-			resolve = func(ctx context.Context) (*url.URL, error) { return resolveVideoSource(ctx, family) }
+			resolve = func(ctx context.Context) (*url.URL, error) { return resolveVideoSource(ctx, c.WAN, family) }
 		}
 		source, err := videoCache.get(ctx, c.WAN, time.Now(), resolve)
 		if ctx.Err() != nil {
