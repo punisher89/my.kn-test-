@@ -26,6 +26,7 @@ type ProbeResult struct {
 	Retried     bool   `json:"retried,omitempty"`
 	OK          bool   `json:"ok"`
 	Status      int    `json:"status,omitempty"`
+	VideoBytes  int    `json:"video_bytes,omitempty"`
 	DurationMS  int64  `json:"duration_ms"`
 	Error       string `json:"error,omitempty"`
 }

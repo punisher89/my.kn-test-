@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
 	"net/url"
 	"path/filepath"
 	"sort"
@@ -48,7 +49,7 @@ type domainTask struct {
 // can contain private URLs and must stay in the authenticated local report.
 func activeReasonCode(reason string) string {
 	switch reason {
-	case "resources", "execution_unconfirmed", "http_response", "dns", "certificate", "client_hello", "probe_unmeasured", "video_url_required", "client_hello_missing", "mixed_direct", "time_slice", "switch_budget":
+	case "resources", "execution_unconfirmed", "http_response", "dns", "certificate", "client_hello", "probe_unmeasured", "video_url_required", "video_scope", "video_source", "video_response", "client_hello_missing", "mixed_direct", "time_slice", "switch_budget":
 		return reason
 	}
 	return ""
@@ -75,6 +76,7 @@ type activeEvidence struct {
 	Result   ProbeResult
 	Executed bool
 	Local    bool
+	Reason   string
 }
 type activeProbeFunc func(context.Context, Config, DomainScope, Target, string) activeEvidence
 
@@ -110,7 +112,7 @@ func activeLocalError(result ProbeResult) bool {
 	}
 	return false
 }
-func (m *Manager) activeProbe(ctx context.Context, c Config, s DomainScope, target Target, id string) activeEvidence {
+func (m *Manager) activeProbe(ctx context.Context, c Config, s DomainScope, target Target, id string, videoURL *url.URL) activeEvidence {
 	if m.activeProbeHook != nil {
 		return m.activeProbeHook(ctx, c, s, target, id)
 	}
@@ -154,7 +156,20 @@ func (m *Manager) activeProbe(ctx context.Context, c Config, s DomainScope, targ
 	if s.Family == "ipv6" {
 		family = "tcp6"
 	}
-	result := (HTTPProber{MarkDirect: true, TrialMark: !direct, Interface: c.WAN, PinnedIP: sample.Peer}).probe(ctx, target, family, version, time.Duration(c.TimeoutSeconds)*time.Second, direct)
+	prober := HTTPProber{MarkDirect: true, TrialMark: !direct, Interface: c.WAN, PinnedIP: sample.Peer}
+	timeout := time.Duration(c.TimeoutSeconds) * time.Second
+	if videoURL != nil {
+		video := probeVideoFragment(ctx, videoURL, prober, family, version, version, min(timeout, videoProbeTimeout), direct)
+		result := ProbeResult{URL: target.URL, TLS: map[string]string{"tls12": "1.2", "tls13": "1.3"}[s.TLS], Family: family, Direct: direct,
+			ClientHello: true, Peer: sample.Peer, OK: video.OK, Status: video.Status, VideoBytes: video.Bytes,
+			DurationMS: time.Since(start).Milliseconds(), Error: video.Error}
+		reason := ""
+		if video.local && !video.OK {
+			reason = "video_response"
+		}
+		return activeEvidence{Result: result, Executed: direct || trialProof(c, s, id, nonce), Local: video.local, Reason: reason}
+	}
+	result := prober.probe(ctx, target, family, version, timeout, direct)
 	result.ClientHello = true
 	result.Peer = sample.Peer
 	result.DurationMS = time.Since(start).Milliseconds()
@@ -193,10 +208,17 @@ func (m *Manager) domainFinish(stage, selected, message string, next time.Time) 
 		m.log.Add("Отчёт автоподбора: " + err.Error())
 	}
 	m.log.Add("Автоподбор " + job.Scope.Host + " " + job.Scope.TLS + " " + job.Scope.Family + ": " + stage + " " + selected)
+	if isYouTubeCDNHost(job.Scope.Host) {
+		m.log.Add(fmt.Sprintf("Googlevideo %s: %s (%s); %s", job.Scope.Host, stage, job.Reason, message))
+	}
 }
 func (m *Manager) searchDomain(ctx context.Context, c Config, s DomainScope) (string, time.Time) {
 	retry := time.Now().Add(10 * time.Minute)
-	defer atomicControl(filepath.Join(c.RuntimeDir, "probe-command.tsv"), "PILOT_TRIAL1\n")
+	defer func() {
+		if err := atomicControl(filepath.Join(c.RuntimeDir, "probe-command.tsv"), "PILOT_TRIAL1\n"); err != nil {
+			m.log.Add("Не удалось очистить пробную команду; проба истечёт автоматически: " + err.Error())
+		}
+	}()
 	finish := func(stage, selected, message string, next time.Time) (string, time.Time) {
 		m.domainFinish(stage, selected, message, next)
 		return stage, next
@@ -247,7 +269,7 @@ func (m *Manager) searchDomain(ctx context.Context, c Config, s DomainScope) (st
 			}
 			return finish("unmeasured", "", message, time.Now().Add(delay))
 		}
-		if reason == "client_hello" {
+		if reason == "client_hello" || reason == "video_source" || reason == "video_response" {
 			return finish("unmeasured", "", message, time.Now().Add(time.Minute))
 		}
 		return finish("unmeasured", "", message, time.Now().Add(15*time.Minute))
@@ -257,12 +279,18 @@ func (m *Manager) searchDomain(ctx context.Context, c Config, s DomainScope) (st
 		next := time.Unix(until, 0)
 		return finish("waiting", "", "Достигнут лимит применения; пробные подключения не запускаются", next)
 	}
-	// A generic HTTPS reply from googlevideo.com is not proof of video.
-	// Until a signed fragment participates in candidate confirmation, keep
-	// the working per-domain method instead of auto-selecting direct/none.
-	if isYouTubeCDNHost(s.Host) || stableYouTubeHost(c, s.Host) {
+	if stableYouTubeHost(c, s.Host) {
 		m.domainReason("video_url_required")
-		return finish("unmeasured", "", "Для YouTube нужен подтверждённый видеозапрос; прежний метод сохранён", time.Now().Add(15*time.Minute))
+		return finish("unmeasured", "", "YouTube закреплён в стабильном режиме", time.Time{})
+	}
+	videoScope := isYouTubeCDNHost(s.Host)
+	if videoScope && s.Port != 443 {
+		m.domainReason("video_scope")
+		return finish("unmeasured", "", "Проверка видеопотока Googlevideo доступна на порту 443", time.Now().Add(5*time.Minute))
+	}
+	if videoScope && !m.backgroundAllowed(c) {
+		m.domainReason("resources")
+		return notMeasured("Поиск ждёт свободных ресурсов роутера")
 	}
 	if m.activeProbeHook == nil {
 		sample, err := readHelloSample(c, s)
@@ -273,7 +301,41 @@ func (m *Manager) searchDomain(ctx context.Context, c Config, s DomainScope) (st
 		m.activeHello = &sample
 		defer func() { m.activeHello = nil }()
 	}
+	var videoURL *url.URL
+	var videoCache *videoSourceCache
+	if videoScope {
+		family, index := "tcp4", 0
+		if s.Family == "ipv6" {
+			family, index = "tcp6", 1
+		}
+		videoCache = &m.videoSources[index]
+		previous := videoCache.url
+		resolve := m.videoSourceHook
+		if resolve == nil {
+			resolve = func(ctx context.Context) (*url.URL, error) { return resolveVideoSource(ctx, family) }
+		}
+		source, err := videoCache.get(ctx, c.WAN, time.Now(), resolve)
+		if ctx.Err() != nil {
+			return interrupted()
+		}
+		if err != nil {
+			m.domainReason("video_source")
+			return notMeasured(err.Error() + "; прежний метод сохранён")
+		}
+		if source != previous {
+			m.log.Add("Googlevideo: обновлён временный адрес тестового видео для " + s.Family)
+		}
+		// Confirm the affected host and observed peer, never a different box.
+		// Some CDN peers reject URLs issued for another node. Such a response
+		// invalidates the probe and cannot change the active strategy.
+		scoped := *source
+		scoped.Host = s.Host
+		videoURL = &scoped
+	}
 	target := domainTarget(c, s)
+	if videoScope {
+		target = Target{URL: "https://" + s.Host + "/videoplayback", Status: http.StatusPartialContent}
+	}
 	check := func(id, phase string, attempts int) (bool, bool, string) {
 		m.domainStage(phase, id)
 		results := []ProbeResult{}
@@ -298,15 +360,36 @@ func (m *Manager) searchDomain(ctx context.Context, c Config, s DomainScope) (st
 			// Two direct successes are still required; mixed results retain the previous method.
 			probeCtx := ctx
 			cancelProbe := func() {}
-			if id == "direct" {
+			if videoScope {
+				probeCtx, cancelProbe = context.WithTimeout(ctx, min(5*time.Second, time.Duration(c.TimeoutSeconds)*time.Second))
+			} else if id == "direct" {
 				probeCtx, cancelProbe = context.WithTimeout(ctx, min(4*time.Second, time.Duration(c.TimeoutSeconds)*time.Second))
 			}
-			evidence := m.activeProbe(probeCtx, c, s, target, id)
+			evidence := m.activeProbe(probeCtx, c, s, target, id, videoURL)
 			cancelProbe()
+			if videoScope {
+				switch evidence.Result.Status {
+				case http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusGone:
+					videoCache.url = nil
+					evidence.Local = true
+					evidence.Reason = "video_source"
+					evidence.Result.Error = fmt.Sprintf("CDN отклонил временный адрес (HTTP %d); запланировано его обновление", evidence.Result.Status)
+				}
+				if evidence.Result.OK && (evidence.Result.Status != http.StatusPartialContent || evidence.Result.VideoBytes != videoProbeLimit) {
+					evidence.Local = true
+					evidence.Reason = "video_response"
+					evidence.Result.OK = false
+					evidence.Result.Error = "нет полного контрольного видеофрагмента"
+				}
+			}
 			evidence.Result.Attempt = i
 			results = append(results, evidence.Result)
 			if evidence.Local && !evidence.Result.OK {
-				m.domainReason(activeProbeReason(evidence.Result))
+				reason := evidence.Reason
+				if reason == "" {
+					reason = activeProbeReason(evidence.Result)
+				}
+				m.domainReason(reason)
 				measured = false
 				passed = false
 				message = "Проба не измеряет обход: " + evidence.Result.Error
@@ -357,7 +440,11 @@ func (m *Manager) searchDomain(ctx context.Context, c Config, s DomainScope) (st
 		if err := m.commitDomain(c, s, "none"); err != nil {
 			return finish("error", "", err.Error(), retry)
 		}
-		return finish("applied", "none", "Две прямые HTTPS-пробы прошли", time.Time{})
+		message := "Две прямые HTTPS-пробы прошли"
+		if videoScope {
+			message = "Две прямые пробы загрузили по 64 КиБ видео"
+		}
+		return finish("applied", "none", message, time.Time{})
 	}
 	// A mixed direct result is a transient or ambiguous line, not proof that a
 	// different strategy is needed. Keep serving the previous live method.
@@ -441,7 +528,11 @@ func (m *Manager) searchDomain(ctx context.Context, c Config, s DomainScope) (st
 		}
 		task.Cursor = 0
 		task.Pool = nil
-		return finish("applied", candidate.ID, "HTTPS подтверждён отдельными соединениями", time.Time{})
+		message = "HTTPS подтверждён отдельными соединениями"
+		if videoScope {
+			message = fmt.Sprintf("Подтверждено загрузкой 64 КиБ видео в %d отдельных соединениях", attempts)
+		}
+		return finish("applied", candidate.ID, message, time.Time{})
 	}
 	next := task.scheduleBoxRetry(time.Now())
 	message = "Все доступные методы проверены; прежний метод сохранён. Повтор запланирован"
