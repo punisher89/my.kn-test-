@@ -1,0 +1,14 @@
+{
+  "kind": "pilot-ssh-release",
+  "version": "0.2.0-beta.34",
+  "source": "ChatGPT",
+  "channel": "ssh",
+  "engine_version": "v1.0.7-z2k-r0",
+  "engine_sha256": "bc741e78eda3aaac8733aeaa246b18ed9b2fd780e421689b4cac969a6fd9cfca",
+  "git_sha": "4609f557117cce3e8647ba664c77f1ea99252801",
+  "published_at": "2026-12-10T23:14:51.072912+00:00",
+  "manifest_sha256": "3880525a3c3eaa79d359078ef9ed09aa79af5989b2c9ed702204125622ee548f",
+  "installer_sha256": "8097501c2b40088821396fb7e4d17352b61424c20e15a59e4a82d93cb8b20f17",
+  "installed_via": "ssh",
+  "signed_panel_updater_modified": false
+}
