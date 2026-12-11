@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+ "os"
 	"strconv"
 	"strings"
 )
@@ -177,6 +178,78 @@ func Handler(m *Manager, token string, authOptions ...*Auth) http.Handler {
 		jsonReply(w,200,result)
 	})
 	api("GET /api/preflight", func(w http.ResponseWriter, r *http.Request) { jsonReply(w, 200, m.Preflight()) })
+	api("GET /api/dns/catalog", func(w http.ResponseWriter, r *http.Request) {
+		m.smartSourcesMu.Lock()
+		drafts, err := m.smartDraftsLocked()
+		m.smartSourcesMu.Unlock()
+		if err != nil {
+			replyError(w, err)
+			return
+		}
+		profiles := []string{"chatgpt", "claude", "gemini", "grok", "youtube", "discord"}
+		jsonReply(w, 200, map[string]any{"builtin": builtinSmartServers, "drafts": drafts, "profiles": profiles})
+	})
+	api("POST /api/dns/import", func(w http.ResponseWriter, r *http.Request) {
+		var input smartDNSImport
+		if !read(w, r, &input) {
+			return
+		}
+		draft, err := m.importSmartDNS(r.Context(), input)
+		if err != nil {
+			replyError(w, err)
+			return
+		}
+		jsonReply(w, 200, draft)
+	})
+	api("GET /api/dns/diagnostics", func(w http.ResponseWriter, r *http.Request) {
+		jsonReply(w, 200, m.smartDNSDiagnostics())
+	})
+ api("POST /api/dns/check-server", func(w http.ResponseWriter, r *http.Request) {
+  var server smartDNSServer
+  if !read(w,r,&server) {return}
+  if !m.smartDNSCompare.TryLock(){replyError(w,ErrBusy);return}
+  defer m.smartDNSCompare.Unlock()
+  c:=smartDNSConfig{Servers:[]smartDNSServer{server},smartDNSRoute:smartDNSRoute{Primary:server.ID}}
+  if err:=c.validate();err!=nil{replyError(w,err);return}
+  if err:=validateSmartDNSPlacement(&c);err!=nil{replyError(w,err);return}
+  d:=newSmartDNSRuntime(c,nil)
+  defer d.close()
+  if err:=d.preflight(r.Context());err!=nil{replyError(w,err);return}
+  jsonReply(w,200,d.status().Routes[""])
+ })
+	api("POST /api/dns/compare", func(w http.ResponseWriter, r *http.Request) {
+		var input struct {
+			Domain string `json:"domain"`
+			Server string `json:"server"`
+		}
+		if !read(w, r, &input) {
+			return
+		}
+		if !m.smartDNSCompare.TryLock() {
+			replyError(w, ErrBusy)
+			return
+		}
+		defer m.smartDNSCompare.Unlock()
+		rows, err := m.compareSmartDNS(r.Context(), input.Domain, input.Server)
+		if err != nil {
+			replyError(w, err)
+			return
+		}
+		jsonReply(w, 200, rows)
+	})
+	api("POST /api/dns/restore", func(w http.ResponseWriter, r *http.Request) {
+		data, err := os.ReadFile(m.dnsRelayBackupPath())
+		var c dnsRelayConfig
+		if err != nil || len(data) > 65536 || json.Unmarshal(data, &c) != nil {
+			replyError(w, errors.New("нет корректной резервной копии DNS"))
+			return
+		}
+		if err := m.configureDNSRelay(c); err != nil {
+			replyError(w, err)
+			return
+		}
+		jsonReply(w, 200, m.dnsRelayStatus())
+	})
 	api("GET /api/doq/external", func(w http.ResponseWriter, r *http.Request) {
 		jsonReply(w, http.StatusOK, map[string]bool{"installed":m.backend.Kind()=="router" && outsideDoqdInstalled()})
 	})

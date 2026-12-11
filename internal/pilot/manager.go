@@ -53,6 +53,10 @@ type Manager struct {
 	vps vpsSubscriptions
 	externalDoqd sync.Mutex
 	dnsRelay dnsRelayService
+ smartSourcesMu sync.Mutex
+ smartDNSCompare sync.Mutex
+ smartDNSChange sync.Mutex
+ smartSourcesNext time.Time
 	apps routerAppCenter
 	domainJob        *DomainSearch
 	domainQueue      int
@@ -488,6 +492,7 @@ func (m *Manager) Check(ctx context.Context, id string) ([]ProbeResult, error) {
 
 func (m *Manager) Watch(ctx context.Context) {
     go m.watchActive(ctx)
+    go m.watchSmartDNS(ctx)
     ticker := time.NewTicker(30 * time.Second)
     defer ticker.Stop()
 

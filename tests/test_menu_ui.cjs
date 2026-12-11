@@ -5,6 +5,8 @@ const read=p=>fs.readFileSync(path.join(root,p));
 const demo=JSON.parse(read('design/demo-state.json'));demo.service_presets=JSON.parse(read('internal/pilot/service-presets.json'));
 let update={supported:true,current:'0.2.0-alpha.10',engine:'v1.0.7-z2k-r0',stage:'idle',running:false,available:false};let installs=0,deviceReads=0,syncs=0,creates=0,deviceNull=true,checkRequests=0,checkGate=null;
 let sourceUpdate={current:'0.2.0-alpha.10',supported:true,running:false,stage:'idle',sources:[{source:'ChatGPT',verification:'github-https-sha256',available:false,checked:false},{source:'Codex',verification:'github-https-sha256',available:false,checked:false}]};let sourceInstalls=0;
+let smartView={config:{},running:false,address:"192.168.1.1:5356"};
+const smartBuiltin={name:"Test DNS",url:"h3://dns.example.com/dns-query",server:{id:"test-h3",protocol:"doh3",host:"dns.example.com",ip:"1.1.1.1",port:443,path:"/dns-query"}};
 demo.checks={};
 const dnsRequests=[];
 const tunnelActions=[];
@@ -15,6 +17,18 @@ const tunnel={available:false,can_save:true,missing:["iptables"],configured:fals
   const req=route.request(),url=new URL(req.url()),json=(b,status=200)=>route.fulfill({json:b,status});
   if(url.pathname==='/auth/status')return json({configured:true,authenticated:true});
   if(url.pathname==='/api/status')return json(demo);
+  if(url.pathname==='/api/dns/catalog')return json({builtin:[smartBuiltin],drafts:{},profiles:["chatgpt"]});
+  if(url.pathname==='/api/doq/external')return json({installed:false});
+  if(url.pathname==='/api/doq'){
+   if(req.method()==="PUT"){
+    const value=req.postDataJSON();
+    assert.equal(value.smart.primary,"test-h3");
+    assert.equal(value.smart.servers[0].protocol,"doh3");
+    smartView={...smartView,config:value,running:true,active:"test-h3"};
+   }
+   return json(smartView);
+  }
+  if(url.pathname==='/api/dns/check-server')return json({active:"test-h3",latency_ms:11});
   if(url.pathname==='/api/dns/probe'){
    const request=req.postDataJSON();
    dnsRequests.push(request);
@@ -84,6 +98,16 @@ const tunnel={available:false,can_save:true,missing:["iptables"],configured:fals
   const file=url.pathname==='/'?'index.html':url.pathname.slice(1);if(!['index.html','app.js','music.js','style.css','setup.css','favicon.svg'].includes(file))return route.abort();
   return route.fulfill({body:read('internal/pilot/web/'+file),contentType:file.endsWith('.js')?'text/javascript':file.endsWith('.css')?'text/css':file.endsWith('.svg')?'image/svg+xml':'text/html'});
  });
+ await page.goto('http://pilot.test/#doq');
+ await page.getByText("Служба остановлена.",{exact:true}).waitFor();
+ assert.equal(await page.locator('[data-smart-pane="2"]').isVisible(),false);
+ await page.getByRole("button",{name:"Каталог Smart DNS",exact:true}).click();
+ await page.locator('[data-smart-test-catalog="0"]').click();
+ await page.waitForFunction(()=>document.querySelector("#smart-feedback")?.textContent.includes("11 мс"));
+ await page.locator('[data-smart-catalog="0"]').click();
+ await page.locator('#smart-dns [data-smart-tab="7"]').click();
+ await page.locator("#smart-save").click();
+ await page.waitForFunction(()=>document.querySelector("#smart-feedback")?.textContent==="Локальный DNS работает.");
  await page.goto('http://pilot.test/#device');await page.locator('#device-data h3').first().waitFor();
 
  // Music belongs to the browser, not the router or a service configuration.
