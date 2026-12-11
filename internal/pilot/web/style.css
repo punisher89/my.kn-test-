@@ -1685,3 +1685,5 @@ html { scrollbar-gutter: stable; }
   .sidebar nav a,
   .nav-group > summary { min-height: 36px; }
 }
+
+#smart-dns [data-smart-pane][hidden] { display: none; }

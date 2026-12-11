@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/quic-go/quic-go"
+	"github.com/quic-go/quic-go/http3"
 	"golang.org/x/net/dns/dnsmessage"
 )
 
@@ -42,10 +43,11 @@ type relayUpstream struct {
 }
 
 type dnsRelayConfig struct {
-	Enabled bool          `json:"enabled"`
-	QUIC    relayUpstream `json:"quic"`
-	HTTPS   relayUpstream `json:"https"`
-	TLS     relayUpstream `json:"tls"`
+	Enabled bool            `json:"enabled"`
+	QUIC    relayUpstream   `json:"quic"`
+	HTTPS   relayUpstream   `json:"https"`
+	TLS     relayUpstream   `json:"tls"`
+	Smart   *smartDNSConfig `json:"smart,omitempty"`
 }
 
 func (u relayUpstream) addr() string {
@@ -53,6 +55,9 @@ func (u relayUpstream) addr() string {
 }
 
 func (c *dnsRelayConfig) validate() error {
+	if c.Smart != nil {
+		return c.Smart.validate()
+	}
 	for _, row := range []struct {
 		protocol string
 		upstream *relayUpstream
@@ -102,6 +107,9 @@ type dnsRelayClient struct {
 	transport  *http.Transport
 	cooldown   map[string]time.Time
 	active     string
+	h3         *http3.Transport
+	smart      *smartDNSRuntime
+	closed     bool
 }
 
 func newDNSRelayClient(c dnsRelayConfig, base *tls.Config) *dnsRelayClient {
@@ -109,6 +117,9 @@ func newDNSRelayClient(c dnsRelayConfig, base *tls.Config) *dnsRelayClient {
 		base = &tls.Config{MinVersion: tls.VersionTLS12}
 	}
 	d := &dnsRelayClient{config: c, roots: base, cooldown: make(map[string]time.Time)}
+	if c.Smart != nil {
+		d.smart = newSmartDNSRuntime(*c.Smart, base)
+	}
 	if c.HTTPS.IP != "" {
 		d.transport = &http.Transport{
 			ForceAttemptHTTP2: true,
@@ -130,6 +141,13 @@ func (d *dnsRelayClient) tlsConfig(u relayUpstream, alpn []string) *tls.Config {
 func (d *dnsRelayClient) close() {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	d.closed = true
+	if d.smart != nil {
+		d.smart.close()
+	}
+	if d.h3 != nil {
+		_ = d.h3.Close()
+	}
 	if d.connection != nil {
 		_ = d.connection.CloseWithError(0, "")
 		d.connection = nil
@@ -141,6 +159,10 @@ func (d *dnsRelayClient) close() {
 
 func (d *dnsRelayClient) quic(ctx context.Context, packet []byte) ([]byte, error) {
 	d.mu.Lock()
+	if d.closed {
+		d.mu.Unlock()
+		return nil, net.ErrClosed
+	}
 	connection := d.connection
 	if connection == nil || connection.Context().Err() != nil {
 		u := d.config.QUIC
@@ -208,6 +230,10 @@ func writeDNSFrame(writer io.Writer, packet []byte) error {
 
 func (d *dnsRelayClient) https(ctx context.Context, packet []byte) ([]byte, error) {
 	u := d.config.HTTPS
+	return relayHTTPS(ctx, u, packet, d.transport)
+}
+
+func relayHTTPS(ctx context.Context, u relayUpstream, packet []byte, transport http.RoundTripper) ([]byte, error) {
 	target := "https://" + net.JoinHostPort(u.Host, strconv.Itoa(u.Port)) + u.Path
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, bytes.NewReader(packet))
 	if err != nil {
@@ -215,7 +241,7 @@ func (d *dnsRelayClient) https(ctx context.Context, packet []byte) ([]byte, erro
 	}
 	req.Header.Set("Content-Type", "application/dns-message")
 	req.Header.Set("Accept", "application/dns-message")
-	res, err := d.transport.RoundTrip(req)
+	res, err := transport.RoundTrip(req)
 	if err != nil {
 		return nil, err
 	}
@@ -264,6 +290,9 @@ func relayQuery(packet []byte) (dnsmessage.Header, dnsmessage.Question, error) {
 }
 
 func (d *dnsRelayClient) exchange(ctx context.Context, packet []byte) ([]byte, error) {
+	if d.smart != nil {
+		return d.smart.exchange(ctx, packet)
+	}
 	header, question, err := relayQuery(packet)
 	if err != nil || header.Response || header.OpCode != 0 {
 		return nil, errors.New("некорректный DNS-запрос")
@@ -358,11 +387,12 @@ type dnsRelayService struct {
 }
 
 type dnsRelayView struct {
-	Config  dnsRelayConfig `json:"config"`
-	Running bool           `json:"running"`
-	Active  string         `json:"active,omitempty"`
-	Address string         `json:"address"`
-	Error   string         `json:"error,omitempty"`
+	Config  dnsRelayConfig  `json:"config"`
+	Running bool            `json:"running"`
+	Active  string          `json:"active,omitempty"`
+	Address string          `json:"address"`
+	Error   string          `json:"error,omitempty"`
+	Smart   *smartDNSStatus `json:"smart_status,omitempty"`
 }
 
 func (s *dnsRelayService) stopLocked() {
@@ -446,41 +476,89 @@ func (s *dnsRelayService) startLocked(config dnsRelayConfig, addr string, base *
 
 func (m *Manager) dnsRelayPath() string { return filepath.Join(filepath.Dir(m.path), "doq.json") }
 
+func (m *Manager) smartDNSPath() string {
+	return filepath.Join(filepath.Dir(m.path), "smart-dns.json")
+}
+
+func (m *Manager) dnsRelayBackupPath() string {
+	return filepath.Join(filepath.Dir(m.path), "dns-relay.previous.json")
+}
+
 func (m *Manager) RestoreDNSRelay() {
 	if m.backend.Kind() != "router" {
-		return
-	}
-	data, err := os.ReadFile(m.dnsRelayPath())
-	if errors.Is(err, os.ErrNotExist) {
 		return
 	}
 	s := &m.dnsRelay
 	s.mutex.Lock()
 	defer s.mutex.Unlock()
-	var config dnsRelayConfig
-	if err != nil || len(data) > 8192 || json.Unmarshal(data, &config) != nil || config.validate() != nil {
-		s.lastError = "Не удалось прочитать настройки DNS"
-		return
+	paths := []string{m.dnsRelayPath(), m.dnsRelayBackupPath()}
+	if _, err := os.Stat(m.smartDNSPath()); !errors.Is(err, os.ErrNotExist) {
+		paths = []string{m.smartDNSPath(), m.dnsRelayBackupPath(), m.dnsRelayPath()}
 	}
-	s.config = config
-	if config.Enabled {
-		if err := s.startLocked(config, m.dnsRelayAddress(), nil); err != nil {
-			s.lastError = "Не удалось занять локальный DNS-порт"
+	for index, path := range paths {
+		data, err := os.ReadFile(path)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
 		}
+		var config dnsRelayConfig
+		if err != nil || len(data) > 65536 || json.Unmarshal(data, &config) != nil || config.validate() != nil || validateSmartDNSPlacement(config.Smart) != nil {
+			if index == 0 {
+				s.lastError = "Не удалось прочитать настройки DNS"
+			}
+			continue
+		}
+		if config.Enabled {
+			if err := s.startLocked(config, m.dnsRelayAddress(), nil); err != nil {
+				s.lastError = "Не удалось занять локальный DNS-порт"
+				continue
+			}
+		}
+		s.config = config
+		if index != 0 {
+			s.lastError = "Восстановлена предыдущая конфигурация DNS"
+		}
+		return
 	}
 }
 
 func (m *Manager) configureDNSRelay(config dnsRelayConfig) error {
+	m.smartDNSChange.Lock()
+	defer m.smartDNSChange.Unlock()
 	if m.backend.Kind() != "router" {
 		return errors.New("DNS-пересылка доступна на Keenetic")
 	}
 	if err := config.validate(); err != nil {
 		return err
 	}
+	if err := validateSmartDNSPlacement(config.Smart); err != nil {
+		return err
+	}
+	if config.Enabled && config.Smart != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		if _, err := checkDNSRelay(ctx, config); err != nil {
+			return err
+		}
+	}
 	s := &m.dnsRelay
 	s.mutex.Lock()
 	defer s.mutex.Unlock()
 	previous := s.config
+	previousPath := m.dnsRelayPath()
+	if previous.Smart != nil {
+		previousPath = m.smartDNSPath()
+	}
+	if data, err := os.ReadFile(previousPath); err == nil {
+		var saved dnsRelayConfig
+		if json.Unmarshal(data, &saved) == nil && saved.validate() == nil {
+			if err := atomicControl(m.dnsRelayBackupPath(), string(data)); err != nil {
+				return err
+			}
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+
 	s.stopLocked()
 	rollback := func() {
 		if previous.Enabled && s.startLocked(previous, m.dnsRelayAddress(), nil) != nil {
@@ -493,10 +571,20 @@ func (m *Manager) configureDNSRelay(config dnsRelayConfig) error {
 			return errors.New("Не удалось занять локальный DNS-порт 5356")
 		}
 	}
+	path := m.dnsRelayPath()
+	if config.Smart != nil {
+		path = m.smartDNSPath()
+	}
 	data, err := json.Marshal(config)
 	if err == nil {
-		err = atomicControl(m.dnsRelayPath(), string(data))
+		err = atomicControl(path, string(data))
 	}
+	if err == nil && config.Smart == nil {
+		if removeErr := os.Remove(m.smartDNSPath()); !errors.Is(removeErr, os.ErrNotExist) {
+			err = removeErr
+		}
+	}
+
 	if err != nil {
 		s.stopLocked()
 		rollback()
@@ -514,6 +602,10 @@ func (m *Manager) dnsRelayStatus() dnsRelayView {
 	if s.client != nil {
 		s.client.mu.Lock()
 		view.Active = s.client.active
+		if s.client.smart != nil {
+			view.Smart = s.client.smart.status()
+			view.Active = view.Smart.Routes[""].Active
+		}
 		s.client.mu.Unlock()
 	}
 	return view
@@ -530,6 +622,12 @@ func checkDNSRelay(ctx context.Context, config dnsRelayConfig) (string, error) {
 	packet, err := message.Pack()
 	if err != nil {
 		return "", err
+	}
+	if client.smart != nil {
+		if err := client.smart.preflight(ctx); err != nil {
+			return "", err
+		}
+		return client.smart.status().Routes[""].Active, nil
 	}
 	if _, err = client.exchange(ctx, packet); err != nil {
 		return "", errors.New("DoQ и настроенные резервные серверы не ответили")

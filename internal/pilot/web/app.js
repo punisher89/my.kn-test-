@@ -23,7 +23,7 @@ const labels = {
   strategies: "Каталог методов",
   telegram: "Туннель Telegram",
   subscriptions: "Подписки VPS",
-  doq: "DoQ и резервный DNS",
+  doq: "DNS и Smart DNS",
 };
 let state,
   page = "overview",
@@ -970,8 +970,8 @@ function dnsRelayPage() {
     <label>Порт <input name="${name}_port" type="number" min="1" max="65535" placeholder="${port}"></label>
     ${name === "https" ? '<label>Путь DoH <input name="https_path" placeholder="/dns-query"></label>' : ""}
   </fieldset>`;
-  return heading("DoQ и резервный DNS", "Локальная пересылка DNS. Основной протокол DoQ, затем настроенные DoH и DoT.") +
-    `<form id="dns-relay-form" class="panel">
+  return heading("DNS и Smart DNS", "Локальный резолвер Pilot, доменные маршруты и диагностика.") + smartDNSPanel() +
+    `<details class="panel"><summary>Совместимые настройки DoQ</summary><form id="dns-relay-form">
       <p id="dns-relay-state" role="status">Читаем настройки…</p>
       ${fields("quic", "DoQ", 853)}
       ${fields("https", "Резервный DoH", 443)}
@@ -983,7 +983,174 @@ function dnsRelayPage() {
       </div>
       <p id="dns-relay-result" aria-live="polite"></p>
       <p id="dns-relay-upstream"></p>
-    </form>` + externalDoqdPanel();
+    </form></details>` + externalDoqdPanel();
+}
+
+function smartDNSPanel() {
+  const tabs = ["Обзор","DNS-серверы","Каталог Smart DNS","DNS по доменам","Умный DNS-AI","HOSTS и подписки","Диагностика","Настройки"];
+  const pane = (index, content) => `<section class="panel" data-smart-pane="${index}" ${index ? "hidden" : ""}>${content}</section>`;
+  return `<div id="smart-dns"><nav class="form-actions" aria-label="Разделы DNS">${tabs.map((name,i)=>`<button type="button" data-smart-tab="${i}" aria-pressed="${i===0}">${name}</button>`).join("")}</nav>
+    <p id="smart-feedback" role="status">Загружаем настройки…</p>
+    ${pane(0,'<h2>Состояние DNS</h2><p id="smart-overview"></p><p>Чтобы использовать Pilot, укажите его адрес и порт в DNS-настройках клиентов или шлюза. Pilot сохраняет существующие настройки KeeneticOS.</p>')}
+    ${pane(1,`<h2>DNS-серверы</h2><div id="smart-servers"></div><form id="smart-add-server">
+      <label>Имя в правилах<input name="id" required pattern="[a-z][a-z0-9_-]{0,31}" placeholder="my-dns"></label>
+      <label>Протокол<select name="protocol"><option value="doh">DoH</option><option value="doh3">DoH3</option><option value="dot">DoT</option><option value="doq">DoQ</option><option value="system">Штатный DNS (TCP)</option></select></label>
+      <div class="two-fields"><label>IP сервера<input name="ip" required></label><label>Имя сертификата<input name="host"></label></div>
+      <div class="two-fields"><label>Порт<input name="port" type="number" min="1" max="65535"></label><label>Путь DoH<input name="path" placeholder="/dns-query"></label></div>
+      <button type="submit">Добавить в черновик</button></form>
+      <div class="two-fields"><label>Основной сервер<select id="smart-primary"></select></label><label>Резервный сервер<select id="smart-reserve"></select></label></div><label class="check-label"><input id="smart-plain-fallback" type="checkbox">Разрешить открытый DNS в резерве основного маршрута</label>`)}
+    ${pane(2,'<h2>Каталог Smart DNS</h2><label>Поиск<input id="smart-filter" type="search"></label><label>Протокол<select id="smart-protocol"><option value="">Все</option><option value="doh">DoH</option><option value="doh3">DoH3</option><option value="dot">DoT</option><option value="doq">DoQ</option></select></label><p>Запись каталога требует проверки на вашем роутере.</p><div id="smart-catalog"></div>')}
+    ${pane(3,`<h2>DNS по доменам</h2><div id="smart-rules"></div><form id="smart-add-rule">
+      <label>Домен или маска<input name="pattern" required placeholder="*.example.com"></label>
+      <label>Основной DNS<select name="primary"></select></label><label>Резервный DNS<select name="reserve"></select></label>
+      <label>Страница для DNS-AI<select name="ai"></select></label><label class="check-label"><input name="allow_plain_fallback" type="checkbox">Разрешить открытый DNS в этом резерве</label>
+      <label class="check-label"><input name="exclude" type="checkbox">Исключение использует маршрут по умолчанию</label>
+      <button type="submit">Добавить правило</button></form><div class="form-actions"><label>Готовая группа<select id="smart-group"></select></label><button type="button" id="smart-group-add">Добавить её домены</button></div>`)}
+    ${pane(4,'<h2>Умный DNS-AI</h2><label>Контрольная страница основного маршрута<select id="smart-ai"></select></label><p>Кандидат проходит проверку DNS, TLS и содержимого страницы. Для отдельной группы задайте профиль в правиле домена.</p><div id="smart-ai-state"></div>')}
+    ${pane(5,`<h2>HOSTS и подписки</h2>
+      <form id="smart-add-host"><label>Домен или маска<input name="pattern" required></label><label>Адреса A/AAAA через пробел<input name="addresses" required></label><button type="submit">Добавить запись</button></form>
+      <form id="smart-import"><label>Тип<select name="kind"><option value="catalog">Каталог TXT/JSON</option><option value="hosts">HOSTS</option><option value="domains">Доменные правила</option></select></label>
+      <label>HTTPS-источник<input name="url" type="url"></label><label class="check-label"><input name="periodic" type="checkbox">Обновлять черновик ежедневно</label>
+      <label>Или вставьте текст<textarea name="text" rows="5"></textarea></label><button type="submit">Загрузить для просмотра</button></form>
+      <div id="smart-drafts"></div>`)}
+    ${pane(6,`<h2>Диагностика</h2><form id="smart-compare"><label>Домен<input name="domain" required placeholder="example.com"></label>
+      <label>Сервер для сравнения<select name="server"></select></label><button type="submit">Сравнить DNS</button></form>
+      <div class="form-actions"><button type="button" id="smart-metrics">Обновить показатели</button><button type="button" id="smart-export">Скачать JSON</button></div><pre id="smart-diagnostics" aria-live="polite"></pre>`)}
+    ${pane(7,`<h2>Настройки Smart DNS</h2><div class="form-actions"><button type="button" id="smart-check">Проверить черновик</button><button type="button" id="smart-save">Применить и запустить</button><button type="button" id="smart-disable">Остановить</button><button type="button" id="smart-restore">Вернуть предыдущие настройки DNS</button></div>`)}
+  </div>`;
+}
+
+async function bindSmartDNS() {
+  const container = $("#smart-dns");
+  if (!container) return;
+  const get = selector => container.querySelector(selector);
+  const feedback = get("#smart-feedback");
+  let config, view, catalog;
+  const probes=new Map();
+  const groups={chatgpt:["chatgpt.com","openai.com","oaistatic.com","oaiusercontent.com"], claude:["claude.ai","anthropic.com"],
+    gemini:["gemini.google.com"], grok:["grok.com"], youtube:["youtube.com","googlevideo.com","ytimg.com"], discord:["discord.com","discordapp.com","discordapp.net"]};
+  const blank = () => ({servers:[], rules:[], primary:"", reserve:"", ai:""});
+  const run = async fn => {
+    try { await fn(); } catch (e) { feedback.textContent = e.message; }
+  };
+  const dropdown = (rows, selected, title = "Не выбран") =>
+    `<option value="">${esc(title)}</option>` + rows.map(id => `<option value="${esc(id)}" ${id===selected?"selected":""}>${esc(id)}</option>`).join("");
+  const probe = server => run(async()=>{
+    const check=await api("dns/check-server","POST",server);
+    probes.set(server.id,`Ответ · ${check.latency_ms} мс`);
+    feedback.textContent=`${server.id} · ${probes.get(server.id)}`;
+    draw();
+  });
+  const drawCatalog = () => {
+    const query = get("#smart-filter").value.toLowerCase(), protocol = get("#smart-protocol").value;
+    const entries = [...catalog.builtin, ...(catalog.drafts?.catalog?.servers || [])];
+    get("#smart-catalog").innerHTML=entries.map((item,index)=>({item,index})).filter(({item})=>
+      (!protocol || protocol===item.server.protocol) && (item.name+" "+item.url).toLowerCase().includes(query)
+    ).map(({item,index})=>`<div class="form-actions"><span>${esc(item.name)} · ${esc(item.url)}</span><button type="button" data-smart-catalog="${index}">${item.server.ip&&item.server.id?"Добавить":"Заполнить форму"}</button>${item.server.ip?`<button type="button" data-smart-test-catalog="${index}">Проверить</button>`:""}</div>`).join("") || "<p>Совпадений нет.</p>";
+    get("#smart-catalog").querySelectorAll("[data-smart-test-catalog]").forEach(button=>button.onclick=()=>probe(entries[Number(button.dataset.smartTestCatalog)].server));
+    get("#smart-catalog").querySelectorAll("[data-smart-catalog]").forEach(button=>button.onclick=()=>{
+      const entry=entries[Number(button.dataset.smartCatalog)].server;
+      if(entry.ip && entry.id && !config.servers.some(s=>s.id===entry.id)) {config.servers.push({...entry}); if(!config.primary)config.primary=entry.id;draw();return;}
+      const form=get("#smart-add-server");
+      form.elements.id.value=entry.id || ("dns-"+entry.host.replace(/[^a-z0-9]+/g,"-")).slice(0,32);
+      for(const field of ["protocol","host","ip","port","path"])form.elements[field].value=entry[field]||"";
+      get('[data-smart-tab="1"]').click();
+    });
+  };
+  const draw = () => {
+    const ids=config.servers.map(server=>server.id);
+    get("#smart-overview").textContent=view.running ? `Адрес ${view.address}. Активный сервер или протокол ${view.active||"ожидает запросов"}. Запросов ${view.smart_status?.requests||0}.` : "Служба остановлена.";
+    get("#smart-servers").innerHTML=config.servers.map(s=>`<p>${esc(s.id)} · ${esc(s.protocol.toUpperCase())} · ${esc(s.host||s.ip)} · ${esc(probes.get(s.id)||view.smart_status?.servers?.[s.id]?.reason||"ожидает проверки")} <button type="button" data-smart-test-server="${esc(s.id)}">Проверить</button> <button type="button" data-smart-delete="${esc(s.id)}">Удалить</button></p>`).join("");
+    get("#smart-rules").innerHTML=(config.rules||[]).map((r,i)=>`<p>${esc(r.pattern)} · ${esc(r.exclude?"исключение":r.addresses?.join(", ")||[r.primary,r.reserve,r.ai].filter(Boolean).join(" / "))} <button type="button" data-smart-remove-rule="${i}">Удалить</button></p>`).join("");
+    get("#smart-primary").innerHTML=dropdown(ids,config.primary);
+    get("#smart-reserve").innerHTML=dropdown(ids,config.reserve);
+    get("#smart-ai").innerHTML=dropdown(catalog.profiles,config.ai,"Выключен");
+    get("#smart-group").innerHTML=dropdown(Object.keys(groups),"");
+    get("#smart-plain-fallback").checked=Boolean(config.allow_plain_fallback);
+    get('#smart-add-rule [name="primary"]').innerHTML=dropdown(ids,config.primary);
+    get('#smart-add-rule [name="reserve"]').innerHTML=dropdown(ids,"");
+    get('#smart-add-rule [name="ai"]').innerHTML=dropdown(catalog.profiles,"","Выключен");
+    get('#smart-compare [name="server"]').innerHTML=dropdown(ids,"","Без выбранного");
+    get("#smart-ai-state").innerHTML=Object.entries(view.smart_status?.routes||{}).map(([name,value])=>`<p>${esc(name||"Основной маршрут")} · ${esc(value.active||"—")} · ${esc(value.reason||"")}</p>`).join("");
+    get("#smart-drafts").innerHTML=Object.values(catalog.drafts||{}).map(d=>`<details><summary>${esc(d.kind)} · записей ${d.rules?.length||d.servers?.length||0}</summary><pre>${esc(JSON.stringify(d.rules||d.servers,null,2))}</pre>${d.rules?`<button type="button" data-smart-preview="${esc(d.kind)}">Заменить записи этой подписки в черновике</button>`:""}</details>`).join("");
+    get("#smart-drafts").querySelectorAll("[data-smart-preview]").forEach(button=>button.onclick=()=>{
+      const draft=catalog.drafts[button.dataset.smartPreview];
+      const manualOrOther=config.rules.filter(rule=>rule.source!==draft.kind);
+      const known=new Set(manualOrOther.map(rule=>rule.pattern));
+      const replacements=draft.rules.filter(rule=>!known.has(rule.pattern)).map(rule=>draft.kind==="domains"?
+        {...rule,source:draft.kind,primary:config.primary,reserve:config.reserve,allow_plain_fallback:config.allow_plain_fallback}:
+        {...rule,source:draft.kind});
+      const old=config.rules.filter(rule=>rule.source===draft.kind);
+      config.rules=[...manualOrOther,...replacements];
+      feedback.textContent=`Список в черновике заменён · было ${old.length}, стало ${replacements.length}. Примените после проверки.`;
+      draw();
+    });
+    container.querySelectorAll("[data-smart-test-server]").forEach(button=>button.onclick=()=>probe(config.servers.find(s=>s.id===button.dataset.smartTestServer)));
+    get("#smart-plain-fallback").onchange=e=>{config.allow_plain_fallback=e.target.checked;};
+    container.querySelectorAll("[data-smart-delete]").forEach(button=>button.onclick=()=>{
+      config.servers=config.servers.filter(s=>s.id!==button.dataset.smartDelete);draw();
+    });
+    container.querySelectorAll("[data-smart-remove-rule]").forEach(button=>button.onclick=()=>{
+      config.rules.splice(Number(button.dataset.smartRemoveRule),1);draw();
+    });
+    for(const field of ["primary","reserve","ai"])get("#smart-"+field).onchange=e=>{config[field]=e.target.value;};
+    drawCatalog();
+  };
+  container.querySelectorAll("[data-smart-tab]").forEach(button=>button.onclick=()=>{
+    container.querySelectorAll("[data-smart-pane]").forEach(panel=>panel.hidden=panel.dataset.smartPane!==button.dataset.smartTab);
+    container.querySelectorAll("[data-smart-tab]").forEach(tab=>tab.setAttribute("aria-pressed",String(tab===button)));
+  });
+  const reload = async () => {
+    [view,catalog]=await Promise.all([api("doq"),api("dns/catalog")]);
+    if(!container.isConnected)return;
+    config=view.config.smart||blank();config.rules ||= [];draw();
+    feedback.textContent=view.error|| (view.running?"Локальный DNS работает.":"Готово к настройке.");
+  };
+  await run(reload);
+  if (!config || !container.isConnected) return;
+  get("#smart-filter").oninput=drawCatalog;
+  get("#smart-protocol").onchange=drawCatalog;
+  const submit=(selector,fn)=>get(selector).onsubmit=event=>{event.preventDefault();run(()=>fn(Object.fromEntries(new FormData(event.currentTarget))));};
+  submit("#smart-add-server",values=>{
+    if(config.servers.some(s=>s.id===values.id))throw Error("Такое имя уже есть");
+    config.servers.push({...values,port:Number(values.port||0)});if(!config.primary)config.primary=values.id;draw();
+  });
+  const addRule=rule=>{
+    rule.pattern=rule.pattern.trim().toLowerCase().replace(/\.$/,"");
+    if(config.rules.some(r=>r.pattern===rule.pattern))throw Error("Правило для этого домена уже есть");
+    config.rules.push(rule);draw();
+  };
+  submit("#smart-add-rule",values=>addRule(values.exclude?{pattern:values.pattern,exclude:true}:{...values,allow_plain_fallback:Boolean(values.allow_plain_fallback)}));
+  get("#smart-group-add").onclick=()=>run(()=>{
+    const profile=get("#smart-group").value, domains=groups[profile];
+    if(!domains || !config.primary)throw Error("Выберите группу и основной сервер");
+    const known=new Set(config.rules.map(rule=>rule.pattern));
+    for(const domain of domains)for(const pattern of [domain,"*."+domain])if(!known.has(pattern))
+      config.rules.push({pattern,primary:config.primary,reserve:config.reserve,ai:profile});
+    draw();
+  });
+  submit("#smart-add-host",values=>addRule({pattern:values.pattern,addresses:values.addresses.trim().split(/\s+/)}));
+  submit("#smart-import",async values=>{
+    const draft=await api("dns/import","POST",{...values,periodic:Boolean(values.periodic)});
+    catalog.drafts[draft.kind]=draft;draw();feedback.textContent="Черновик готов. Проверьте записи в списке ниже.";
+  });
+  submit("#smart-compare",async values=>{get("#smart-diagnostics").textContent=JSON.stringify(await api("dns/compare","POST",values),null,2);});
+  const payload=enabled=>({...view.config, enabled, smart:config});
+  get("#smart-check").onclick=()=>run(async()=>{
+    const result=await api("doq/check","POST",payload(true));feedback.textContent="DNS отвечает · "+result.active;
+  });
+  get("#smart-save").onclick=()=>run(async()=>{await api("doq","PUT",payload(true));await reload();});
+  get("#smart-disable").onclick=()=>run(async()=>{await api("doq","PUT",{...view.config,enabled:false});await reload();});
+  get("#smart-restore").onclick=()=>run(async()=>{await api("dns/restore","POST",{});await reload();});
+  get("#smart-metrics").onclick=()=>run(async()=>{get("#smart-diagnostics").textContent=JSON.stringify(await api("dns/diagnostics"),null,2);});
+  get("#smart-export").onclick=()=>run(async()=>{
+    const report=await api("dns/diagnostics");
+    const link=document.createElement("a");
+    link.href=URL.createObjectURL(new Blob([JSON.stringify(report,null,2)],{type:"application/json"}));
+    link.download="pilot-dns-diagnostics.json";
+    link.click();
+    setTimeout(()=>URL.revokeObjectURL(link.href),1000);
+  });
 }
 
 function externalDoqdPanel() {
@@ -1470,7 +1637,7 @@ function renderPage() {
   bindActions();
   if (page === "subscriptions") bindSubscriptionsPage();
   if (page === "apps") bindRouterApps();
-  if (page === "doq") { bindDNSRelay(); bindExternalDoqd(); }
+  if (page === "doq") { bindSmartDNS(); bindDNSRelay(); bindExternalDoqd(); }
   if(page==="telegram")bindTelegramTunnel();
   if(page==="overview"){loadTelemetry();loadOverviewBoxes();}
   if(page==="device"){loadDevice();bindDNSProbes();}
